@@ -212,7 +212,7 @@ public final class McNetwork implements AutoCloseable {
                     String code = req.hasField(70) ? req.getString(70) : "";
                     boolean known = code.equals("001") || code.equals("002") || code.equals("301");
                     signedOn = code.equals("001") || (signedOn && !code.equals("002"));
-                    resp = AuthEngine.respond(req, known ? "00" : "12");
+                    resp = AuthEngine.respond(req, known ? "00" : req.hasField(70) ? "12" : "30");
                 } else if (!signedOn) {
                     resp = AuthEngine.respond(req, "91");
                 } else {

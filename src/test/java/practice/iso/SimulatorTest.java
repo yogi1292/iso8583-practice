@@ -93,6 +93,19 @@ class SimulatorTest {
     }
 
     @Test
+    @DisplayName("Network tests put the session back as it was, signed on or off")
+    void networkTestsRestoreTheSession() throws Exception {
+        for (String id : List.of("NET-02", "NET-05", "NET-06")) {
+            SimCases.Case c = MC.byId(id);
+            assertEquals(true, simulator.run(c, inputs(c), c.code, "test").get("signedOn"), id);
+        }
+        simulator.networkMessage("002");
+        SimCases.Case on = MC.byId("NET-01");
+        assertEquals(false, simulator.run(on, inputs(on), "00", "test").get("signedOn"));
+        simulator.networkMessage("001");
+    }
+
+    @Test
     @DisplayName("Signed off: transactions get 91 and the test turns red; sign-on fixes it")
     void signedOff() throws Exception {
         simulator.networkMessage("002");

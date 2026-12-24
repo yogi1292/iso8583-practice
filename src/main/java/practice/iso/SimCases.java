@@ -2,6 +2,7 @@ package practice.iso;
 
 import static practice.iso.Channel.ATM;
 import static practice.iso.Channel.ECOM;
+import static practice.iso.Channel.NET;
 import static practice.iso.Channel.POS;
 
 import java.util.ArrayList;
@@ -105,6 +106,9 @@ final class SimCases {
         Long hold;
         int outgoing;
         boolean custom;
+        /** For network management tests: the 0800 messages sent first, then the DE 70 under test (null = a purchase, "" = DE 70 left out). */
+        List<String> firstSend = List.of();
+        String networkCode;
 
         Case(String id, Channel channel, String title, String description, McCards.TestCard active) {
             this.id = id;
@@ -149,6 +153,12 @@ final class SimCases {
 
         Case scenario(Scenario s) {
             scenario = s;
+            return this;
+        }
+
+        Case network(List<String> first, String codeUnderTest) {
+            firstSend = first;
+            networkCode = codeUnderTest;
             return this;
         }
 
@@ -306,6 +316,31 @@ final class SimCases {
         Case stip3ds = add(t, "ECOM-12", ECOM, "Issuer down: not authenticated", "The issuer is stopped and 3-D Secure was not completed. The network declines with 05.")
                 .amount(100_00, "INR").expect(stip, "05").scenario(Scenario.ISSUER_DOWN);
         stip3ds.authenticated = false;
+
+        // ---------------------------------------------------------------- network management
+        String on = "001";
+        String off = "002";
+        String echo = "301";
+        add(t, "NET-01", NET, "Sign-on", "The acquirer opens its session with 0800, DE 70 = 001. The network answers 0810 with 00 and starts accepting transactions.")
+                .expect(net, "00").network(List.of(off), on);
+        add(t, "NET-02", NET, "Sign-off", "The acquirer closes its session with DE 70 = 002, for example before maintenance.")
+                .expect(net, "00").network(List.of(on), off);
+        add(t, "NET-03", NET, "Echo while signed on", "DE 70 = 301 asks 'are you there?'. No money moves and nothing changes.")
+                .expect(net, "00").network(List.of(on), echo);
+        add(t, "NET-04", NET, "Echo while signed off", "The line still works even though the session is closed, so the echo is answered with 00.")
+                .expect(net, "00").network(List.of(off), echo);
+        add(t, "NET-05", NET, "Purchase while signed off", "The acquirer signs off, then sends an INR 100.00 purchase. The network refuses it with 91 and does not log it as a transaction.")
+                .amount(100_00, "INR").expect(net, "91").network(List.of(off), null);
+        add(t, "NET-06", NET, "Purchase after signing on again", "Sign-off, sign-on, then the same purchase. It is approved, which proves the new session works.")
+                .amount(100_00, "INR").network(List.of(off, on), null).holds(100_00);
+        add(t, "NET-07", NET, "Sign-on twice", "A second sign-on is harmless: it is accepted and the session stays open.")
+                .expect(net, "00").network(List.of(on), on);
+        add(t, "NET-08", NET, "Unknown network code", "DE 70 = 999 means nothing to the network, so it answers 12, invalid transaction.")
+                .expect(net, "12").network(List.of(on), "999");
+        add(t, "NET-09", NET, "DE 70 missing", "Without DE 70 the network cannot know what is wanted. It answers 30, format error.")
+                .expect(net, "30").network(List.of(on), "");
+        add(t, "NET-10", NET, "Echo while the issuer is down", "The issuer is stopped, yet the echo is still answered 00. An echo proves only the line to the network, not that the issuer is available.")
+                .expect(net, "00").network(List.of(on), echo).scenario(Scenario.ISSUER_DOWN);
 
         for (Channel channel : List.of(POS, ATM, ECOM)) {
             Case c = add(t, channel + "-ANY", channel, "Your own " + channel + " transaction", "Type any card details and amount, choose the response code you expect, and submit. The account balances are not checked.")

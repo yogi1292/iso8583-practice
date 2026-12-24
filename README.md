@@ -20,6 +20,8 @@ It is a learning tool, not a copy of Visa VTS or Mastercard MTF. Those are licen
 
 ## Web simulator
 
+The full guide, with screenshots, all test cases and a worked example, is in `docs/Card-Simulator-Guide.docx`.
+
 ```
 run-simulator.cmd
 ```
@@ -29,7 +31,7 @@ This opens http://localhost:8090 in your browser. It needs no other window, beca
 The first time, the page asks you to create the **super admin** login. There is no built-in password. After signing in, the home page shows a card for **Visa**, **Mastercard** and **RuPay**, each with its latest results. Open one to reach its test cases:
 
 1. Click **Sign on**. Until then the network answers 91. Each network has its own sign-on.
-2. Choose **POS**, **ATM** or **ECOM**, then a test case on the left. You see its description, the data elements to be sent and what is expected back.
+2. Choose **POS**, **ATM**, **ECOM** or **Network** (sign-on, sign-off and echo tests), then a test case on the left. You see its description, the data elements to be sent and what is expected back.
 3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
 4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
 5. **Run all** runs every test case for that channel.
@@ -117,7 +119,7 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 203 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 234 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database

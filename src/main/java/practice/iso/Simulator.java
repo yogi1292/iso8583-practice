@@ -99,6 +99,7 @@ final class Simulator implements AutoCloseable {
             t.put("currency", c.currency);
             t.put("expectedCode", c.code);
             t.put("custom", c.custom);
+            t.put("noInputs", c.channel == Channel.NET);
             t.put("last", last.get(c.id));
             tests.add(t);
         }
@@ -125,9 +126,6 @@ final class Simulator implements AutoCloseable {
         StringBuilder log = new StringBuilder();
         ISOMsg resp = exchange(req, "", log);
         List<Check> checks = FieldRules.compare(req, resp, scheme, SimCases.By.NETWORK, "00", null, false);
-        if (resp != null && "00".equals(resp.getString(39)) && !code.equals("301")) {
-            signedOn = code.equals("001");
-        }
         Map<String, Object> result = result(checks, resp, started, log);
         result.put("title", code.equals("001") ? "Sign-on" : code.equals("002") ? "Sign-off" : "Echo test");
         return result;
@@ -180,6 +178,7 @@ final class Simulator implements AutoCloseable {
         resetCards();
         long lastNetworkId = maxId("network_txn", "network_txn_id");
         long lastAuthId = maxId("auth_txn", "auth_id");
+        boolean wasSignedOn = signedOn;
         LocalDateTime started = LocalDateTime.now();
         StringBuilder log = new StringBuilder(scheme.displayName + "  " + c.id + "  " + c.title + "\n" + c.description + "\nStarted " + started.format(TIME) + " by " + runBy + "\n");
         Messages m = build(c, in, messages);
@@ -203,9 +202,12 @@ final class Simulator implements AutoCloseable {
                 log.append("\nIssuer started again.\n");
             }
         }
+        if (c.channel == Channel.NET && signedOn != wasSignedOn) {
+            exchange(messages.network(wasSignedOn ? "001" : "002"), " (after the test, to put the session back)", log);
+        }
 
         List<Check> checks = new ArrayList<>(FieldRules.compare(m.main(), resp, scheme, c.by, expectedCode, c.cvc2Result, false));
-        boolean standIn = c.scenario == Scenario.ISSUER_DOWN || c.scenario == Scenario.ISSUER_SLOW;
+        boolean standIn = c.channel != Channel.NET && (c.scenario == Scenario.ISSUER_DOWN || c.scenario == Scenario.ISSUER_SLOW);
         if (standIn) {
             boolean delivered = waitForAdvice(lastNetworkId);
             checks.add(value("Advice", "0120 / 0220 advice to the issuer", "delivered", delivered ? "delivered" : "still waiting or never sent"));
@@ -215,7 +217,7 @@ final class Simulator implements AutoCloseable {
         List<Db.Row> authRows = db.query("SELECT * FROM auth_txn WHERE auth_id > ? AND terminal_id = ? ORDER BY auth_id", lastAuthId, terminalId);
         List<Db.Row> outgoing = networkRows.stream().filter(r -> r.str("mti").equals("0100") && "APPROVED".equals(r.str("status"))
                 && r.minor("txn_amount") > r.minor("reversed_amount")).toList();
-        if (!c.custom) {
+        if (!c.custom && c.networkCode == null) {
             databaseChecks(c, in, checks, networkRows, outgoing.size());
         }
         appendReasons(log, networkRows, authRows);
@@ -232,6 +234,16 @@ final class Simulator implements AutoCloseable {
 
     private Messages build(Case c, Inputs in, McMessages from) throws ISOException {
         List<ISOMsg> before = new ArrayList<>();
+        for (String code : c.firstSend) {
+            before.add(from.network(code));
+        }
+        if (c.networkCode != null) {
+            ISOMsg m = from.network(c.networkCode);
+            if (c.networkCode.isEmpty()) {
+                m.unset(70);
+            }
+            return new Messages(before, m);
+        }
         ISOMsg main = switch (c.scenario) {
             case BALANCE -> from.atmBalance(in.pan(), in.expiry(), in.pin().isEmpty() ? null : in.pin());
             case PIN_LOCK -> {
@@ -276,7 +288,7 @@ final class Simulator implements AutoCloseable {
         Iso.Currency ccy = Iso.currency(in.currency());
         String pin = in.pin().isEmpty() ? null : in.pin();
         ISOMsg m = switch (c.channel) {
-            case POS -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
+            case POS, NET -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
             case ATM -> from.atm(in.pan(), in.expiry(), amount, ccy, pin);
             case ECOM -> from.ecom(in.pan(), in.expiry(), amount, ccy, in.cvc2(), c.authenticated);
         };
@@ -292,6 +304,10 @@ final class Simulator implements AutoCloseable {
         log.append(MessagePrinter.format(LocalDateTime.now().format(TIME) + "  >>> SENT" + label, req, false));
         ISOMsg resp = terminal.send(req, TERMINAL_TIMEOUT_MS);
         long ms = (System.nanoTime() - start) / 1_000_000;
+        if (req.getMTI().equals("0800") && resp != null && "00".equals(resp.getString(39))) {
+            String code = req.getString(70);
+            signedOn = code.equals("001") || (signedOn && !code.equals("002"));
+        }
         log.append(resp == null ? "\nNo response within " + TERMINAL_TIMEOUT_MS + " ms\n"
                 : MessagePrinter.format(LocalDateTime.now().format(TIME) + "  <<< RECEIVED after " + ms + " ms", resp, false));
         return resp;
@@ -335,8 +351,9 @@ final class Simulator implements AutoCloseable {
     }
 
     private void databaseChecks(Case c, Inputs in, List<Check> checks, List<Db.Row> networkRows, int outgoing) throws SQLException {
-        String by = networkRows.isEmpty() ? "nobody" : networkRows.get(networkRows.size() - 1).str("responded_by");
-        checks.add(value("Answered by", "Who made the decision", c.by == SimCases.By.STAND_IN ? "STIP" : c.by.name(), by));
+        String by = networkRows.isEmpty() ? "refused before logging" : networkRows.get(networkRows.size() - 1).str("responded_by");
+        checks.add(value("Answered by", "Who made the decision", c.code.equals("91") && c.channel == Channel.NET ? "refused before logging"
+                : c.by == SimCases.By.STAND_IN ? "STIP" : c.by.name(), by));
         if (c.ledger != null) {
             Db.Row a = db.first("SELECT a.ledger_balance, a.hold_balance FROM account a JOIN card c ON c.account_id = a.account_id WHERE c.pan = ?", in.pan());
             checks.add(value("Ledger", "Account ledger balance (INR)", Iso.inr(c.ledger), a == null ? "no such account" : Iso.inr(a.minor("ledger_balance"))));
@@ -386,6 +403,9 @@ final class Simulator implements AutoCloseable {
 
     private static void appendReasons(StringBuilder log, List<Db.Row> networkRows, List<Db.Row> authRows) {
         log.append("\nWhat the network recorded\n");
+        if (networkRows.isEmpty()) {
+            log.append("    no transaction\n");
+        }
         for (Db.Row r : networkRows) {
             log.append("    ").append(r.str("mti")).append(" STAN ").append(r.str("stan")).append(": ").append(r.str("response_code"))
                     .append(" by ").append(r.str("responded_by")).append(" - ").append(r.str("reason")).append('\n');
@@ -409,6 +429,7 @@ final class Simulator implements AutoCloseable {
         String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
         if (outgoing.isEmpty()) {
             result.put("outgoingNote", c.channel == Channel.ATM ? "No outgoing file: ATM is a single message, so it is never presented."
+                    : c.networkCode != null ? "No outgoing file: network management messages carry no money."
                     : "No outgoing file: there is no approved amount left to present.");
         } else {
             String name = scheme.name() + "_OUTGOING_" + date + ".txt";
