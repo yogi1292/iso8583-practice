@@ -35,7 +35,7 @@ final class Db implements AutoCloseable {
     private static final String H2_URL = "jdbc:h2:./data/practice;MODE=Oracle;AUTO_SERVER=TRUE";
 
     /** Child tables first, so they can be dropped in this order. */
-    private static final List<String> TABLES = List.of("test_check", "test_run", "saf_queue", "auth_hold", "auth_txn", "network_txn", "card_limit",
+    private static final List<String> TABLES = List.of("app_user", "test_check", "test_run", "saf_queue", "auth_hold", "auth_txn", "network_txn", "card_limit",
             "card", "account", "customer", "response_code", "stip_rule", "fee_rule", "bin_range", "fx_rate", "currency");
 
     private final String url;

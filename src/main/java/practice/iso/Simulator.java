@@ -38,10 +38,12 @@ final class Simulator implements AutoCloseable {
     private record Messages(List<ISOMsg> before, ISOMsg main) {
     }
 
-    static final String TERMINAL_ID = "WEBSIM01";
     private static final long TERMINAL_TIMEOUT_MS = 12_000;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
+    final Scheme scheme;
+    private final SimCases cases;
+    private final String terminalId;
     private final Callable<Db> databases;
     private final Path output;
     private final long slowDelayMs;
@@ -57,7 +59,10 @@ final class Simulator implements AutoCloseable {
     private int issuerPort;
     private boolean signedOn;
 
-    Simulator(Callable<Db> databases, Path output, long issuerTimeoutMs, long slowDelayMs) throws Exception {
+    Simulator(Scheme scheme, Callable<Db> databases, Path output, long issuerTimeoutMs, long slowDelayMs) throws Exception {
+        this.scheme = scheme;
+        this.cases = SimCases.of(scheme);
+        this.terminalId = "WEBSIM" + scheme.name().substring(0, 2);
         this.databases = databases;
         this.output = output;
         this.slowDelayMs = slowDelayMs;
@@ -65,7 +70,7 @@ final class Simulator implements AutoCloseable {
         McSetup.update(db);
         networkDb = databases.call();
         startIssuer();
-        network = new McNetwork(networkDb, "localhost", issuerPort, issuerTimeoutMs, 400, false);
+        network = new McNetwork(networkDb, scheme, "localhost", issuerPort, issuerTimeoutMs, 400, false);
         terminal = new TerminalClient("localhost", network.start(0), false);
         terminal.connect();
     }
@@ -75,12 +80,12 @@ final class Simulator implements AutoCloseable {
     synchronized Map<String, Object> state() throws SQLException {
         db.ready();
         Map<String, Object> last = new LinkedHashMap<>();
-        for (Db.Row r : db.query("SELECT test_id, result FROM test_run WHERE run_id IN (SELECT MAX(run_id) FROM test_run GROUP BY test_id)")) {
+        for (Db.Row r : db.query("SELECT test_id, result FROM test_run WHERE run_id IN (SELECT MAX(run_id) FROM test_run WHERE scheme = ? GROUP BY test_id)", scheme.name())) {
             last.put(r.str("test_id"), r.str("result"));
         }
         db.commit();
         List<Object> tests = new ArrayList<>();
-        for (Case c : SimCases.ALL) {
+        for (Case c : cases.all) {
             Map<String, Object> t = new LinkedHashMap<>();
             t.put("id", c.id);
             t.put("channel", c.channel.name());
@@ -99,6 +104,9 @@ final class Simulator implements AutoCloseable {
         }
         Map<String, Object> state = status();
         state.put("database", db.description().replaceAll(" \\(.*", ""));
+        state.put("network", scheme.name());
+        state.put("networkName", scheme.displayName);
+        state.put("securityCode", SimCases.securityCodeName(scheme));
         state.put("tests", tests);
         return state;
     }
@@ -116,7 +124,7 @@ final class Simulator implements AutoCloseable {
         LocalDateTime started = LocalDateTime.now();
         StringBuilder log = new StringBuilder();
         ISOMsg resp = exchange(req, "", log);
-        List<Check> checks = FieldRules.compare(req, resp, SimCases.By.NETWORK, "00", null, false);
+        List<Check> checks = FieldRules.compare(req, resp, scheme, SimCases.By.NETWORK, "00", null, false);
         if (resp != null && "00".equals(resp.getString(39)) && !code.equals("301")) {
             signedOn = code.equals("001");
         }
@@ -164,16 +172,16 @@ final class Simulator implements AutoCloseable {
 
     /** The message that would be sent and what is expected back, without sending anything. */
     List<Check> preview(Case c, Inputs in, String expectedCode) throws ISOException {
-        return FieldRules.compare(build(c, in, previews).main(), null, c.by, expectedCode, c.cvc2Result, true);
+        return FieldRules.compare(build(c, in, previews).main(), null, scheme, c.by, expectedCode, c.cvc2Result, true);
     }
 
-    synchronized Map<String, Object> run(Case c, Inputs in, String expectedCode) throws Exception {
+    synchronized Map<String, Object> run(Case c, Inputs in, String expectedCode, String runBy) throws Exception {
         db.ready();
         resetCards();
         long lastNetworkId = maxId("network_txn", "network_txn_id");
         long lastAuthId = maxId("auth_txn", "auth_id");
         LocalDateTime started = LocalDateTime.now();
-        StringBuilder log = new StringBuilder(c.id + "  " + c.title + "\n" + c.description + "\nStarted " + started.format(TIME) + "\n");
+        StringBuilder log = new StringBuilder(scheme.displayName + "  " + c.id + "  " + c.title + "\n" + c.description + "\nStarted " + started.format(TIME) + " by " + runBy + "\n");
         Messages m = build(c, in, messages);
 
         boolean stopped = c.scenario == Scenario.ISSUER_DOWN && issuer != null;
@@ -196,15 +204,15 @@ final class Simulator implements AutoCloseable {
             }
         }
 
-        List<Check> checks = new ArrayList<>(FieldRules.compare(m.main(), resp, c.by, expectedCode, c.cvc2Result, false));
+        List<Check> checks = new ArrayList<>(FieldRules.compare(m.main(), resp, scheme, c.by, expectedCode, c.cvc2Result, false));
         boolean standIn = c.scenario == Scenario.ISSUER_DOWN || c.scenario == Scenario.ISSUER_SLOW;
         if (standIn) {
             boolean delivered = waitForAdvice(lastNetworkId);
             checks.add(value("Advice", "0120 / 0220 advice to the issuer", "delivered", delivered ? "delivered" : "still waiting or never sent"));
         }
         List<Db.Row> networkRows = db.query("SELECT * FROM network_txn WHERE network_txn_id > ? AND terminal_id = ? ORDER BY network_txn_id",
-                lastNetworkId, TERMINAL_ID);
-        List<Db.Row> authRows = db.query("SELECT * FROM auth_txn WHERE auth_id > ? AND terminal_id = ? ORDER BY auth_id", lastAuthId, TERMINAL_ID);
+                lastNetworkId, terminalId);
+        List<Db.Row> authRows = db.query("SELECT * FROM auth_txn WHERE auth_id > ? AND terminal_id = ? ORDER BY auth_id", lastAuthId, terminalId);
         List<Db.Row> outgoing = networkRows.stream().filter(r -> r.str("mti").equals("0100") && "APPROVED".equals(r.str("status"))
                 && r.minor("txn_amount") > r.minor("reversed_amount")).toList();
         if (!c.custom) {
@@ -216,7 +224,7 @@ final class Simulator implements AutoCloseable {
         result.put("id", c.id);
         result.put("title", c.title);
         writeFiles(c, started, checks, networkRows, authRows, outgoing, log, result);
-        save(c, started, checks, resp, result);
+        save(c, started, checks, resp, result, runBy);
         result.put("log", log.toString());
         result.putAll(status());
         return result;
@@ -244,9 +252,9 @@ final class Simulator implements AutoCloseable {
             case REVERSAL, PARTIAL_REVERSAL -> {
                 ISOMsg original = request(c, in, from, in.amount());
                 before.add(original);
-                yield from.reversal(original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep, "17");
+                yield reversal(from, original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep);
             }
-            case UNKNOWN_REVERSAL -> from.reversal(request(c, in, from, in.amount()), null, "17");
+            case UNKNOWN_REVERSAL -> reversal(from, request(c, in, from, in.amount()), null);
             case TAMPERED -> {
                 ISOMsg m = request(c, in, from, in.amount());
                 m.set(4, String.format("%012d", 9_000_00));
@@ -254,11 +262,17 @@ final class Simulator implements AutoCloseable {
             }
             default -> request(c, in, from, in.amount());
         };
-        main.set(41, TERMINAL_ID);
+        main.set(41, terminalId);
         return new Messages(before, main);
     }
 
-    private static ISOMsg request(Case c, Inputs in, McMessages from, long amount) throws ISOException {
+    private ISOMsg reversal(McMessages from, ISOMsg original, Long keep) throws ISOException {
+        ISOMsg m = from.reversal(original, keep, "17");
+        m.setMTI(SimCases.reversalMti(scheme));
+        return m;
+    }
+
+    private ISOMsg request(Case c, Inputs in, McMessages from, long amount) throws ISOException {
         Iso.Currency ccy = Iso.currency(in.currency());
         String pin = in.pin().isEmpty() ? null : in.pin();
         ISOMsg m = switch (c.channel) {
@@ -269,10 +283,7 @@ final class Simulator implements AutoCloseable {
         if (in.currency().equals("JPY")) {
             m.set(49, "392"); // on purpose not in the currency table
         }
-        if (c.channel == Channel.ECOM && in.cvc2().isEmpty()) {
-            De48.of(m).remove(De48.CVC2).writeTo(m);
-        }
-        m.set(41, TERMINAL_ID);
+        m.set(41, terminalId);
         return m;
     }
 
@@ -289,8 +300,8 @@ final class Simulator implements AutoCloseable {
     // ---------------------------------------------------------------- database
 
     private void resetCards() throws SQLException {
-        long id = SimCases.FIRST_CARD_ID;
-        for (McCards.TestCard c : SimCases.CARDS) {
+        long id = cases.firstCardId;
+        for (McCards.TestCard c : cases.cards) {
             db.update("UPDATE account SET ledger_balance = ?, hold_balance = 0 WHERE account_id = ?", Db.amount(c.balance()), id);
             db.update("UPDATE auth_hold SET status = 'RELEASED', released_at = ? WHERE account_id = ? AND status = 'OPEN'", LocalDateTime.now(), id);
             db.update("UPDATE card SET wrong_pin_tries = 0, limits_reset_at = ? WHERE card_id = ?", LocalDateTime.now(), id);
@@ -310,7 +321,7 @@ final class Simulator implements AutoCloseable {
         while (System.currentTimeMillis() < deadline) {
             Db.Row r = db.first("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN s.status = 'DELIVERED' THEN 1 ELSE 0 END), 0) AS done"
                     + " FROM saf_queue s JOIN network_txn n ON n.network_txn_id = s.network_txn_id WHERE n.network_txn_id > ? AND n.terminal_id = ?",
-                    lastNetworkId, TERMINAL_ID);
+                    lastNetworkId, terminalId);
             db.commit();
             if (r.num("total") == 0) {
                 return false;
@@ -341,8 +352,8 @@ final class Simulator implements AutoCloseable {
                 ok ? "checked in the database" : "Expected " + expected + " but found " + actual + ".");
     }
 
-    private void save(Case c, LocalDateTime started, List<Check> checks, ISOMsg resp, Map<String, Object> result) throws SQLException {
-        long runId = db.insert("test_run", "run_id", "test_id", c.id, "channel", c.channel.name(), "title", c.title, "started_at", started,
+    private void save(Case c, LocalDateTime started, List<Check> checks, ISOMsg resp, Map<String, Object> result, String runBy) throws SQLException {
+        long runId = db.insert("test_run", "run_id", "scheme", scheme.name(), "run_by", runBy, "test_id", c.id, "channel", c.channel.name(), "title", c.title, "started_at", started,
                 "result", result.get("result"), "checks_passed", result.get("passed"), "checks_total", result.get("total"),
                 "response_code", resp == null ? null : resp.getString(39), "output_folder", result.get("folder"));
         int n = 1;
@@ -391,7 +402,7 @@ final class Simulator implements AutoCloseable {
 
     private void writeFiles(Case c, LocalDateTime started, List<Check> checks, List<Db.Row> networkRows, List<Db.Row> authRows,
             List<Db.Row> outgoing, StringBuilder log, Map<String, Object> result) throws IOException {
-        String folder = started.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) + "_" + c.id;
+        String folder = started.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) + "_" + scheme.name() + "_" + c.id;
         Path dir = Files.createDirectories(output.resolve(folder));
         List<String> files = new ArrayList<>();
 
@@ -400,7 +411,7 @@ final class Simulator implements AutoCloseable {
             result.put("outgoingNote", c.channel == Channel.ATM ? "No outgoing file: ATM is a single message, so it is never presented."
                     : "No outgoing file: there is no approved amount left to present.");
         } else {
-            String name = "MC_OUTGOING_" + date + ".txt";
+            String name = scheme.name() + "_OUTGOING_" + date + ".txt";
             Files.write(dir.resolve(name), outgoingFile(outgoing), StandardCharsets.UTF_8);
             files.add(name);
         }
@@ -430,16 +441,16 @@ final class Simulator implements AutoCloseable {
         System.out.println("Files: " + dir.toAbsolutePath().normalize());
     }
 
-    /** What the acquirer would present to the network: amounts in the transaction currency only. A practice layout, not real IPM. */
-    private static List<String> outgoingFile(List<Db.Row> rows) {
+    /** What the acquirer would present to the network: amounts in the transaction currency only. A practice layout, not the network's own. */
+    private List<String> outgoingFile(List<Db.Row> rows) {
         List<String> lines = new ArrayList<>();
-        lines.add("H|MASTERCARD-STYLE OUTGOING (practice layout)|ACQUIRER=" + MessageFactory.ACQUIRER_ID + "|BUSINESS_DATE=" + LocalDate.now());
+        lines.add("H|" + scheme.name() + "-STYLE OUTGOING (practice layout)|ACQUIRER=" + MessageFactory.ACQUIRER_ID + "|BUSINESS_DATE=" + LocalDate.now());
         lines.add("# D|TXN_CODE|ARN|PAN|AUTH_CODE|RRN|NETWORK_REF|CHANNEL|MCC|MERCHANT|ACQ_COUNTRY|TXN_CCY|TXN_AMOUNT");
         long total = 0;
         for (Db.Row r : rows) {
             long amount = r.minor("txn_amount") - r.minor("reversed_amount");
             total += amount;
-            lines.add(String.join("|", "D", "1240-200", SchemeFiles.arn(LocalDate.now(), r.num("network_txn_id")), r.str("pan_masked"), r.str("auth_code"),
+            lines.add(String.join("|", "D", scheme.purchaseCode, SchemeFiles.arn(LocalDate.now(), r.num("network_txn_id")), r.str("pan_masked"), r.str("auth_code"),
                     r.str("rrn"), r.str("network_ref"), r.str("channel"), r.str("mcc"), r.str("merchant_name"), r.str("acquirer_country"),
                     r.str("txn_currency"), Db.amount(amount).toPlainString()));
         }
@@ -475,7 +486,7 @@ final class Simulator implements AutoCloseable {
 
     /** One of the files a run wrote, or null when there is no such file. */
     Path file(String folder, String name) {
-        if (!folder.matches("[0-9]{8}-[0-9]{6}-[0-9]{3}_[A-Z]+-[A-Z0-9]+") || !name.matches("[A-Za-z0-9_]+\\.(txt|csv|log)")) {
+        if (!folder.matches("[0-9]{8}-[0-9]{6}-[0-9]{3}_[A-Z]+_[A-Z]+-[A-Z0-9]+") || !name.matches("[A-Za-z0-9_]+\\.(txt|csv|log)")) {
             return null;
         }
         Path p = output.resolve(folder).resolve(name);

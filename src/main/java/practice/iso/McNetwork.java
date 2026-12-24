@@ -18,17 +18,17 @@ import org.jpos.iso.channel.NACChannel;
 
 /**
  * A practice card network that sits between acquirers and the issuer, in the
- * role Mastercard plays. For every request it:
+ * role Mastercard, Visa or RuPay plays. For every request it:
  *
  *   1. logs the message and looks up the BIN to find the scheme and issuer
- *   2. adds DE 63 (network reference) and DE 15 (settlement date), and
+ *   2. adds the network reference (DE 63, or DE 62 for Visa) and DE 15 (settlement date), and
  *      converts foreign currency into DE 6, DE 10 and DE 51
  *   3. forwards it to the issuer and waits up to the timeout
  *   4. stands in when the issuer is down or slow, and queues an advice
  *      (0120) that is delivered when the issuer is back
  *
  * It handles one transaction at a time, which keeps the log easy to follow.
- * It is not Mastercard software and is not suitable for certification.
+ * It is not any network's software and is not suitable for certification.
  *
  * Run: run-mc-network.cmd   (acquirers connect to port 8600, the issuer is on 8583)
  */
@@ -42,6 +42,7 @@ public final class McNetwork implements AutoCloseable {
     private static final DateTimeFormatter YYMM = DateTimeFormatter.ofPattern("yyMM");
 
     private final Db db;
+    private final Scheme scheme;
     private final String issuerHost;
     private final int issuerPort;
     private final long issuerTimeoutMs;
@@ -56,7 +57,12 @@ public final class McNetwork implements AutoCloseable {
     private TerminalClient issuer;
 
     McNetwork(Db db, String issuerHost, int issuerPort, long issuerTimeoutMs, long retryMs, boolean verbose) {
+        this(db, Scheme.MASTERCARD, issuerHost, issuerPort, issuerTimeoutMs, retryMs, verbose);
+    }
+
+    McNetwork(Db db, Scheme scheme, String issuerHost, int issuerPort, long issuerTimeoutMs, long retryMs, boolean verbose) {
         this.db = db;
+        this.scheme = scheme;
         this.issuerHost = issuerHost;
         this.issuerPort = issuerPort;
         this.issuerTimeoutMs = issuerTimeoutMs;
@@ -274,15 +280,19 @@ public final class McNetwork implements AutoCloseable {
         }
         String bin = pan.substring(0, 8);
         Db.Row range = db.first("SELECT * FROM bin_range WHERE bin_low <= ? AND bin_high >= ?", bin, bin);
-        if (range == null || range.str("issuer_id") == null) {
+        if (range == null || !scheme.name().equals(range.str("scheme"))) {
             return declined(req, id, "15", range == null ? "BIN is not in the BIN table"
                     : "this is a " + range.str("scheme") + " card, which this network does not route");
         }
 
         ISOMsg out = (ISOMsg) req.clone();
-        String ref = String.format("%09d", id);
+        String ref = switch (scheme) {
+            case VISA -> String.format("3%s%010d", LocalDate.now().format(DateTimeFormatter.ofPattern("yDDD")).substring(3), id);
+            case RUPAY -> String.format("RUP%09d", id);
+            default -> String.format("MCC%09d", id);
+        };
         out.set(15, LocalDate.now().format(MMDD));
-        out.set(63, "MCC" + ref);
+        out.set(Ecom.referenceField(scheme), ref);
         long billed = Long.parseLong(req.getString(4));
         String billingCurrency = range.str("billing_currency");
         if (!req.getString(49).equals(billingCurrency)) {
@@ -299,7 +309,7 @@ public final class McNetwork implements AutoCloseable {
             db.update("UPDATE network_txn SET conversion_rate = ? WHERE network_txn_id = ?", fx.dec("rate"), id);
         }
         db.update("UPDATE network_txn SET network_ref = ?, scheme = ?, issuer_id = ?, billing_amount = ?, billing_currency = ?"
-                + " WHERE network_txn_id = ?", "MCC" + ref, range.str("scheme"), range.str("issuer_id"), Db.amount(billed),
+                + " WHERE network_txn_id = ?", ref, range.str("scheme"), range.str("issuer_id"), Db.amount(billed),
                 billingCurrency, id);
         db.commit(); // logged before we wait for the issuer
 
@@ -332,7 +342,7 @@ public final class McNetwork implements AutoCloseable {
         } else if (req.hasField(52)) {
             code = "91";
             reason = "the network cannot check the PIN";
-        } else if (channel == Channel.ECOM && !"212".equals(De48.of(req).get(De48.SECURITY_LEVEL))) {
+        } else if (channel == Channel.ECOM && !Ecom.authenticated(req)) {
             code = "05";
             reason = "ECOM without 3-D Secure";
         } else if (billed > rule.minor("max_amount")) {
@@ -343,7 +353,6 @@ public final class McNetwork implements AutoCloseable {
             reason = "approved within the stand-in limit of INR " + Iso.inr(rule.minor("max_amount"));
         }
         ISOMsg resp = AuthEngine.respond(forwarded, code);
-        De48.of(resp).remove(De48.CVC2).writeTo(resp);
         String authCode = "00".equals(code) ? String.format("%06d", random.nextInt(1_000_000)) : null;
         if (authCode != null) {
             resp.set(38, authCode);
@@ -353,7 +362,7 @@ public final class McNetwork implements AutoCloseable {
         ISOMsg advice = (ISOMsg) forwarded.clone();
         advice.setMTI(req.getMTI().substring(0, 2) + "20");
         advice.unset(new int[] {35, 52, 55});
-        De48.of(advice).remove(De48.CVC2).writeTo(advice);
+        Ecom.hideSecurityCode(advice, null);
         advice.set(39, code);
         if (authCode != null) {
             advice.set(38, authCode);
@@ -384,7 +393,7 @@ public final class McNetwork implements AutoCloseable {
         }
         ISOMsg out = (ISOMsg) req.clone();
         out.set(15, LocalDate.now().format(MMDD));
-        out.set(63, original.str("network_ref"));
+        out.set(Ecom.referenceField(scheme), original.str("network_ref"));
         db.commit();
 
         // An advice still waiting must reach the issuer before the reversal of the same transaction.

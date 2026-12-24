@@ -43,9 +43,9 @@ final class FieldRules {
             Map.entry(19, "Acquirer country"), Map.entry(22, "POS entry mode"), Map.entry(25, "POS condition code"),
             Map.entry(32, "Acquirer ID"), Map.entry(37, "Retrieval reference (RRN)"), Map.entry(38, "Authorization code"),
             Map.entry(39, "Response code"), Map.entry(41, "Terminal ID"), Map.entry(42, "Merchant ID"),
-            Map.entry(43, "Merchant name and location"), Map.entry(48, "Additional data"), Map.entry(49, "Transaction currency"),
-            Map.entry(51, "Billing currency"), Map.entry(52, "PIN block"), Map.entry(54, "Balances"), Map.entry(63, "Network reference"),
-            Map.entry(70, "Network management code"), Map.entry(90, "Original data elements"), Map.entry(95, "Replacement amounts"));
+            Map.entry(43, "Merchant name and location"), Map.entry(44, "Security code result"), Map.entry(48, "Additional data"), Map.entry(49, "Transaction currency"),
+            Map.entry(51, "Billing currency"), Map.entry(52, "PIN block"), Map.entry(54, "Balances"), Map.entry(60, "Additional POS data"), Map.entry(62, "Network reference"), Map.entry(63, "Network reference"),
+            Map.entry(70, "Network management code"), Map.entry(90, "Original data elements"), Map.entry(95, "Replacement amounts"), Map.entry(126, "Online security data"));
 
     /** These differ on every send, so a preview cannot show them. */
     private static final List<Integer> SET_WHEN_SENT = List.of(7, 11, 12, 37, 90);
@@ -58,9 +58,9 @@ final class FieldRules {
     }
 
     /** Pass preview = true to list what is expected before anything is sent. */
-    static List<Check> compare(ISOMsg sent, ISOMsg received, SimCases.By by, String code, String cvc2Result, boolean preview)
+    static List<Check> compare(ISOMsg sent, ISOMsg received, Scheme scheme, SimCases.By by, String code, String cvc2Result, boolean preview)
             throws ISOException {
-        Map<Integer, Rule> rules = rules(sent, by, code, cvc2Result);
+        Map<Integer, Rule> rules = rules(sent, scheme, by, code, cvc2Result);
         List<Check> checks = new ArrayList<>();
         String wantMti = Iso.responseMti(sent.getMTI());
         checks.add(check("MTI", "Message type", sent.getMTI(), new Rule(Kind.EQUALS, wantMti, wantMti, "response to " + sent.getMTI()),
@@ -84,7 +84,7 @@ final class FieldRules {
         return checks;
     }
 
-    private static Map<Integer, Rule> rules(ISOMsg sent, SimCases.By by, String code, String cvc2Result) throws ISOException {
+    private static Map<Integer, Rule> rules(ISOMsg sent, Scheme scheme, SimCases.By by, String code, String cvc2Result) throws ISOException {
         Map<Integer, Rule> r = new TreeMap<>();
         for (int f = 2; f <= 128; f++) {
             if (sent.hasField(f)) {
@@ -111,8 +111,12 @@ final class FieldRules {
         boolean passedOn = by != SimCases.By.NETWORK;
         r.put(15, passedOn ? equal(LocalDate.now().format(DateTimeFormatter.ofPattern("MMdd")), "added by the network")
                 : absent("the network declined before routing"));
-        r.put(63, passedOn ? new Rule(Kind.PATTERN, "MCC\\d{9}", "MCC + 9 digits", "added by the network")
-                : absent("the network declined before routing"));
+        Rule reference = switch (scheme) {
+            case VISA -> new Rule(Kind.PATTERN, "3\\d{14}", "15 digits", "transaction identifier, added by the network");
+            case RUPAY -> new Rule(Kind.PATTERN, "RUP\\d{9}", "RUP + 9 digits", "added by the network");
+            default -> new Rule(Kind.PATTERN, "MCC\\d{9}", "MCC + 9 digits", "added by the network");
+        };
+        r.put(Ecom.referenceField(scheme), passedOn ? reference : absent("the network declined before routing"));
         Iso.Currency ccy = reversal || sent.getString(49).equals(Iso.INR) ? null : Iso.currency(sent.getString(49));
         if (ccy != null && passedOn) {
             r.put(6, equal(String.format("%012d", Iso.toInr(Long.parseLong(sent.getString(4)), ccy.rate4())), "DE 4 x the exchange rate"));
@@ -120,12 +124,19 @@ final class FieldRules {
                     + ")", "today's practice rate"));
             r.put(51, equal(Iso.INR, "the card is billed in INR"));
         }
-        if (sent.hasField(48)) {
-            De48 want = De48.of(sent).remove(De48.CVC2);
-            if (cvc2Result != null) {
-                want.set(De48.CVC2_RESULT, cvc2Result);
+        ISOMsg want = (ISOMsg) sent.clone();
+        Ecom.hideSecurityCode(want, null);
+        if (cvc2Result != null) {
+            Ecom.setResult(want, cvc2Result);
+        }
+        for (int f : Ecom.FIELDS) {
+            if (want.hasField(f)) {
+                boolean changed = !want.getString(f).equals(sent.hasField(f) ? sent.getString(f) : null);
+                r.put(f, new Rule(Kind.EQUALS, want.getString(f), Ecom.describe(want, f), !changed ? "sent back unchanged"
+                        : cvc2Result == null || f == 126 ? "the security code must not come back" : "security code result " + cvc2Result + ", never the code itself"));
+            } else if (sent.hasField(f)) {
+                r.put(f, absent("it held only the security code"));
             }
-            r.put(48, new Rule(Kind.EQUALS, want.toString(), describe(want), "without the CVC2" + (cvc2Result == null ? "" : ", with its result")));
         }
         return r;
     }
@@ -171,26 +182,9 @@ final class FieldRules {
             case 10 -> v + " (" + Iso.rateText(v) + ")";
             case 39 -> v + " " + Iso.describeCode(v);
             case 43 -> v.replaceAll(" +", " ").trim();
-            case 48 -> describe(De48.of(m));
+            case 44, 48, 60, 126 -> Ecom.describe(m, f);
             case 52 -> "PIN block (hidden)";
             default -> v;
         };
-    }
-
-    private static String describe(De48 d) {
-        List<String> parts = new ArrayList<>();
-        if (d.get(De48.SECURITY_LEVEL) != null) {
-            parts.add("42=" + d.get(De48.SECURITY_LEVEL));
-        }
-        if (d.get(De48.AAV) != null) {
-            parts.add("43=" + d.get(De48.AAV));
-        }
-        if (d.get(De48.CVC2_RESULT) != null) {
-            parts.add("87=" + d.get(De48.CVC2_RESULT));
-        }
-        if (d.get(De48.CVC2) != null) {
-            parts.add("92=***");
-        }
-        return String.join("  ", parts);
     }
 }

@@ -24,8 +24,13 @@ final class De48 {
     private final Map<Integer, String> subelements = new TreeMap<>();
 
     static De48 of(ISOMsg m) {
+        return of(m, 48);
+    }
+
+    /** Other data elements can use the same layout. */
+    static De48 of(ISOMsg m, int field) {
         De48 d = new De48();
-        String s = m.hasField(48) ? m.getString(48) : "";
+        String s = m.hasField(field) ? m.getString(field) : "";
         int i = 0;
         try {
             while (i + 4 <= s.length()) {
@@ -56,11 +61,22 @@ final class De48 {
 
     /** Writes the subelements into DE 48, or removes DE 48 when there are none. */
     void writeTo(ISOMsg m) {
+        writeTo(m, 48);
+    }
+
+    void writeTo(ISOMsg m, int field) {
         if (subelements.isEmpty()) {
-            m.unset(48);
+            m.unset(field);
         } else {
-            m.set(48, toString());
+            m.set(field, toString());
         }
+    }
+
+    /** Readable form, such as "42=212  87=M". */
+    String describe() {
+        StringBuilder sb = new StringBuilder();
+        subelements.forEach((id, v) -> sb.append(sb.length() == 0 ? "" : "  ").append(String.format("%02d=%s", id, v)));
+        return sb.toString();
     }
 
     @Override

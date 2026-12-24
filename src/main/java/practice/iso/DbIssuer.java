@@ -98,10 +98,13 @@ final class DbIssuer implements Issuer {
     // ---------------------------------------------------------------- 0100 / 0200
 
     private Outcome financial(ISOMsg req) throws ISOException, SQLException {
-        for (int field : new int[] {2, 3, 4, 7, 11, 41, 49, 63}) {
+        for (int field : new int[] {2, 3, 4, 7, 11, 41, 49}) {
             if (!req.hasField(field)) {
                 return reject(req, "30", "format error: DE " + field + " is missing");
             }
+        }
+        if (networkRef(req) == null) {
+            return reject(req, "30", "format error: the network reference is missing");
         }
         Decision d = decide(req);
         String authCode = "00".equals(d.code) ? String.format("%06d", random.nextInt(1_000_000)) : null;
@@ -109,11 +112,9 @@ final class DbIssuer implements Issuer {
         long authId = record(req, req.getMTI(), d, authCode, "ISSUER", status);
 
         ISOMsg resp = AuthEngine.respond(req, d.code);
-        De48 de48 = De48.of(resp).remove(De48.CVC2);
         if (d.cvc2Result != null) {
-            de48.set(De48.CVC2_RESULT, d.cvc2Result);
+            Ecom.setResult(resp, d.cvc2Result);
         }
-        de48.writeTo(resp);
         if (!"00".equals(d.code)) {
             return new Outcome(resp, d.reason, 0);
         }
@@ -237,21 +238,20 @@ final class DbIssuer implements Issuer {
 
     /** ECOM has no chip or PIN, so CVC2 and 3-D Secure take their place. */
     private Decision checkEcom(ISOMsg req, Decision d, Db.Row card) {
-        De48 de48 = De48.of(req);
-        String cvc2 = de48.get(De48.CVC2);
+        String cvc2 = Ecom.securityCode(req);
         if (cvc2 == null) {
-            return d.with("30", "format error: ECOM needs CVC2 in DE 48");
+            return d.with("30", "format error: ECOM needs the card security code");
         }
         d.cvc2Result = cvc2.equals(PracticeHsm.cvc2(card.str("pan"), card.str("expiry_yymm"))) ? "M" : "N";
         if ("N".equals(d.cvc2Result)) {
-            return d.with("05", "CVC2 does not match");
+            return d.with(Scheme.fromPan(card.str("pan")) == Scheme.VISA ? "N7" : "05", "card security code does not match");
         }
-        if (!"212".equals(de48.get(De48.SECURITY_LEVEL))) {
+        if (!Ecom.authenticated(req)) {
             return d.with("05", "customer was not authenticated with 3-D Secure");
         }
         String expected = PracticeHsm.aav(card.str("pan"), req.getString(42), req.getString(4), req.getString(49));
-        return expected.equals(de48.get(De48.AAV)) ? null
-                : d.with("63", "3-D Secure value (AAV) is not valid for this card, merchant and amount");
+        return expected.equals(Ecom.proof(req)) ? null
+                : d.with("63", "3-D Secure proof is not valid for this card, merchant and amount");
     }
 
     /** Works out the INR billing amount and the issuer's fee. */
@@ -360,16 +360,16 @@ final class DbIssuer implements Issuer {
                 "txn_amount", Db.amount(Long.parseLong(m.getString(4))), "txn_currency", field(m, 49),
                 "billing_amount", Db.amount(d.billed), "fee_amount", Db.amount(d.fee), "response_code", d.code,
                 "auth_code", authCode, "responded_by", respondedBy, "status", status, "cvc2_result", d.cvc2Result,
-                "security_level", De48.of(m).get(De48.SECURITY_LEVEL), "reason", d.reason);
+                "security_level", Ecom.securityLevel(m), "reason", d.reason);
     }
 
     static String field(ISOMsg m, int f) {
         return m.hasField(f) ? m.getString(f) : null;
     }
 
-    /** DE 63 in this project: "MCC" + the network's 9-digit reference. */
+    /** The network's own reference: DE 62 for Visa, DE 63 for the others. */
     static String networkRef(ISOMsg m) {
-        return field(m, 63);
+        return field(m, Ecom.referenceField(Scheme.fromPan(m.getString(2))));
     }
 
     /** 0100 blocks the money with a hold; 0200 takes it straight away. */

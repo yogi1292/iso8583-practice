@@ -26,13 +26,35 @@ run-simulator.cmd
 
 This opens http://localhost:8090 in your browser. It needs no other window, because it runs its own network and issuer. Only this computer can open it.
 
-1. Click **Sign on**. Until then the network answers 91.
+The first time, the page asks you to create the **super admin** login. There is no built-in password. After signing in, the home page shows a card for **Visa**, **Mastercard** and **RuPay**, each with its latest results. Open one to reach its test cases:
+
+1. Click **Sign on**. Until then the network answers 91. Each network has its own sign-on.
 2. Choose **POS**, **ATM** or **ECOM**, then a test case on the left. You see its description, the data elements to be sent and what is expected back.
 3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
 4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
 5. **Run all** runs every test case for that channel.
 
-Each run writes a folder in `output/simulator` with `messages.log`, `comparison.csv`, `AUTHLOG_<date>.csv` and, when there is something to present, `MC_OUTGOING_<date>.txt`. The outgoing file uses a simple practice layout, not the real IPM format. Results are also kept in the `test_run` and `test_check` tables.
+| Role | Can do |
+|---|---|
+| Super admin | Run tests, manage admins and QA users |
+| Admin | Run tests, manage QA users |
+| QA | Run tests |
+
+New users get a temporary password and must change it the first time. Five wrong passwords lock a login for 15 minutes. If the super admin password is lost, delete that row from `app_user`, and the page offers to create a new one.
+
+**What differs between the networks here**
+
+| | Visa | Mastercard | RuPay |
+|---|---|---|---|
+| Security code | CVV2, in DE 126 | CVC2, in DE 48 | CVD2, in DE 48 |
+| Security code result | DE 44 | DE 48 | DE 48 |
+| Wrong security code | N7 | 05 | 05 |
+| Network reference | DE 62 | DE 63 | DE 63 |
+| Reversal | 0400 | 0420 | 0420 |
+
+These are simplified practice layouts, and the RuPay one mirrors Mastercard. Check each network's own specification before relying on them.
+
+Each run writes a folder in `output/simulator` with `messages.log`, `comparison.csv`, `AUTHLOG_<date>.csv` and, when there is something to present, `<NETWORK>_OUTGOING_<date>.txt`. The outgoing file uses a simple practice layout, not the networks' real formats. Results are also kept in the `test_run` and `test_check` tables.
 
 The simulator has its own test cards. They go back to their opening balances before each test, and no other card is changed. It updates an older database by itself and keeps your data. Never type a real card number.
 
@@ -95,11 +117,12 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 99 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 203 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database
-- `SimulatorTest`: every test case on the web page, plus mismatches, files and database updates
+- `SimulatorTest`: every test case on the web page for all three networks, plus mismatches, files and database updates
+- `SimWebTest`: sign-in, roles, lockout and keeping the networks apart
 
 ## Test cards
 
@@ -364,7 +387,9 @@ src/main/java/practice/iso/
   De48.java            DE 48 subelements
   PracticeHsm.java     PIN, CVC2 and 3-D Secure checks
   Channel.java         POS, ATM or ECOM
-  SimWeb.java          Web server for the simulator page
+  SimWeb.java          Web server for the simulator pages
+  Users.java           Logins, roles, password hashing and sessions
+  Ecom.java            Where each network carries the security code and 3-D Secure data
   Simulator.java       Runs a test case, checks the database and writes the files
   SimCases.java        The web test cases and their cards
   FieldRules.java      Expected value for each data element, and the comparison
@@ -373,6 +398,7 @@ src/main/java/practice/iso/
 src/main/resources/db/
   V1__phase1.sql       Tables and reference data
   V2__simulator.sql    Test results for the web simulator
+  V3__networks_and_users.sql   Visa and RuPay, and logins
 src/main/resources/web/
   index.html           The simulator page
 src/test/java/practice/iso/

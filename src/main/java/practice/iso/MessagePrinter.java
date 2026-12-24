@@ -39,9 +39,7 @@ final class MessagePrinter {
         try {
             ISOMsg m = (ISOMsg) msg.clone();
             m.setPackager(Iso.PACKAGER);
-            if (De48.of(m).get(De48.CVC2) != null) { // hide it in the raw bytes too
-                De48.of(m).set(De48.CVC2, "***").writeTo(m);
-            }
+            Ecom.hideSecurityCode(m, "***"); // before packing, so it is hidden in the raw bytes too
             byte[] raw = m.pack();
             String mti = m.getMTI();
 

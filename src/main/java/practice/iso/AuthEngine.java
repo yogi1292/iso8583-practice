@@ -337,9 +337,7 @@ final class AuthEngine implements Issuer {
         ISOMsg resp = (ISOMsg) req.clone();
         resp.setResponseMTI();
         resp.unset(new int[] {14, 35, 52, 55});
-        if (De48.of(resp).get(De48.CVC2) != null) {
-            De48.of(resp).remove(De48.CVC2).writeTo(resp);
-        }
+        Ecom.hideSecurityCode(resp, null);
         resp.set(39, code);
         return resp;
     }

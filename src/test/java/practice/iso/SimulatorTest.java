@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /** Every test case in the web simulator must pass as shipped, and a wrong answer must be reported as wrong. */
@@ -26,6 +28,8 @@ class SimulatorTest {
 
     @TempDir
     static Path output;
+    private static final Map<Scheme, Simulator> SIMULATORS = new EnumMap<>(Scheme.class);
+    private static final SimCases MC = SimCases.of(Scheme.MASTERCARD);
     private static Simulator simulator;
     private static Db check;
 
@@ -34,30 +38,37 @@ class SimulatorTest {
         String url = "jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=Oracle;DB_CLOSE_DELAY=-1";
         check = Db.open(url, "sa", "");
         McSetup.create(check);
-        simulator = new Simulator(() -> Db.open(url, "sa", ""), output, 700, 1_300);
-        assertEquals("PASS", simulator.networkMessage("001").get("result"));
+        for (Scheme scheme : SimWeb.NETWORKS) {
+            Simulator s = new Simulator(scheme, () -> Db.open(url, "sa", ""), output, 700, 1_300);
+            assertEquals("PASS", s.networkMessage("001").get("result"));
+            SIMULATORS.put(scheme, s);
+        }
+        simulator = SIMULATORS.get(Scheme.MASTERCARD);
     }
 
     @AfterAll
     static void stop() throws Exception {
-        simulator.close();
+        for (Simulator s : SIMULATORS.values()) {
+            s.close();
+        }
         check.update("SHUTDOWN");
     }
 
-    static Stream<String> ids() {
-        return SimCases.ALL.stream().map(c -> c.id);
+    static Stream<Arguments> ids() {
+        return SimWeb.NETWORKS.stream().flatMap(n -> SimCases.of(n).all.stream().map(c -> Arguments.of(n, c.id)));
     }
 
-    @ParameterizedTest(name = "{0}")
+    @ParameterizedTest(name = "{0} {1}")
     @MethodSource("ids")
-    void everyCasePasses(String id) throws Exception {
-        SimCases.Case c = SimCases.byId(id);
-        Map<String, Object> r = simulator.run(c, inputs(c), c.code);
-        assertEquals("PASS", r.get("result"), () -> id + " failed checks: " + failures(r));
+    void everyCasePasses(Scheme scheme, String id) throws Exception {
+        SimCases.Case c = SimCases.of(scheme).byId(id);
+        Simulator simulator = SIMULATORS.get(scheme);
+        Map<String, Object> r = simulator.run(c, inputs(c), c.code, "test");
+        assertEquals("PASS", r.get("result"), () -> scheme + " " + id + " failed checks: " + failures(r));
 
         @SuppressWarnings("unchecked")
         List<String> files = (List<String>) r.get("files");
-        boolean hasOutgoing = files.stream().anyMatch(f -> f.startsWith("MC_OUTGOING"));
+        boolean hasOutgoing = files.stream().anyMatch(f -> f.startsWith(scheme + "_OUTGOING"));
         assertEquals(c.custom ? c.channel != Channel.ATM : c.outgoing > 0, hasOutgoing, "outgoing file");
         for (String f : files) {
             Path p = simulator.file((String) r.get("folder"), f);
@@ -70,8 +81,8 @@ class SimulatorTest {
     @Test
     @DisplayName("A different card gives red checks: response code, balances and outgoing count, each with a reason")
     void mismatchIsReported() throws Exception {
-        SimCases.Case c = SimCases.byId("POS-01");
-        Map<String, Object> r = simulator.run(c, new Simulator.Inputs(SimCases.BLOCKED.pan(), "2912", "", "1234", 1_500_00, "INR"), "00");
+        SimCases.Case c = MC.byId("POS-01");
+        Map<String, Object> r = simulator.run(c, new Simulator.Inputs(MC.blockedCard().pan(), "2912", "", "1234", 1_500_00, "INR"), "00", "test");
         assertEquals("FAIL", r.get("result"));
         String failed = failures(r);
         assertTrue(failed.contains("39: Expected 00 Approved but received 62 Restricted card."), failed);
@@ -85,12 +96,12 @@ class SimulatorTest {
     @DisplayName("Signed off: transactions get 91 and the test turns red; sign-on fixes it")
     void signedOff() throws Exception {
         simulator.networkMessage("002");
-        SimCases.Case c = SimCases.byId("POS-02");
-        Map<String, Object> r = simulator.run(c, inputs(c), "00");
+        SimCases.Case c = MC.byId("POS-02");
+        Map<String, Object> r = simulator.run(c, inputs(c), "00", "test");
         assertEquals("FAIL", r.get("result"));
         assertTrue(failures(r).contains("received 91"), failures(r));
         simulator.networkMessage("001");
-        assertEquals("PASS", simulator.run(c, inputs(c), "00").get("result"));
+        assertEquals("PASS", simulator.run(c, inputs(c), "00", "test").get("result"));
     }
 
     @Test
@@ -98,8 +109,8 @@ class SimulatorTest {
     void otherCardsUntouched() throws Exception {
         check.update("UPDATE account SET ledger_balance = 123.45, hold_balance = 10 WHERE account_id = 1");
         check.commit();
-        SimCases.Case c = SimCases.byId("POS-01");
-        simulator.run(c, inputs(c), "00");
+        SimCases.Case c = MC.byId("POS-01");
+        simulator.run(c, inputs(c), "00", "test");
         Db.Row a = check.first("SELECT * FROM account WHERE account_id = 1");
         assertEquals(123_45, a.minor("ledger_balance"));
         assertEquals(10_00, a.minor("hold_balance"));
@@ -116,7 +127,7 @@ class SimulatorTest {
             assertTrue(McSetup.update(old));
             assertFalse(McSetup.update(old), "a second update has nothing to do");
             assertEquals(777_00, old.first("SELECT ledger_balance FROM account WHERE account_id = 1").minor("ledger_balance"));
-            assertEquals(McCards.ALL.size() + SimCases.CARDS.size(), old.first("SELECT COUNT(*) AS n FROM card").num("n"));
+            assertEquals(McCards.ALL.size() + 3 * MC.cards.size(), old.first("SELECT COUNT(*) AS n FROM card").num("n"));
         }
     }
 
@@ -124,8 +135,8 @@ class SimulatorTest {
     @DisplayName("The file reader refuses anything outside the run folders")
     void fileReaderIsSafe() {
         assertNull(simulator.file("..", "messages.log"));
-        assertNull(simulator.file("20260101-000000-000_POS-01", "..\\..\\pom.xml"));
-        assertNull(simulator.file("20260101-000000-000_POS-01", "missing.txt"));
+        assertNull(simulator.file("20260101-000000-000_VISA_POS-01", "..\\..\\pom.xml"));
+        assertNull(simulator.file("20260101-000000-000_VISA_POS-01", "missing.txt"));
     }
 
     private static Simulator.Inputs inputs(SimCases.Case c) {

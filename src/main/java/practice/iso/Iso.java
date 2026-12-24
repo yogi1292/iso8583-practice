@@ -75,7 +75,8 @@ final class Iso {
             Map.entry("75", "PIN tries exceeded"),
             Map.entry("91", "Issuer or switch inoperative"),
             Map.entry("94", "Duplicate transmission"),
-            Map.entry("96", "System malfunction"));
+            Map.entry("96", "System malfunction"),
+            Map.entry("N7", "CVV2 mismatch"));
 
     private Iso() {
     }

@@ -21,12 +21,24 @@ public final class McSetup {
 
     /** Adds whatever a newer version needs. Existing data is kept. Returns true when something was added. */
     static boolean update(Db db) throws Exception {
-        if (db.hasTable("test_run")) {
-            return false;
+        boolean changed = false;
+        if (!db.hasTable("test_run")) {
+            db.runScript("/db/V2__simulator.sql");
+            loadCards(db, Scheme.MASTERCARD);
+            changed = true;
         }
-        db.runScript("/db/V2__simulator.sql");
-        McCards.load(db, SimCases.CARDS, SimCases.FIRST_CARD_ID);
-        return true;
+        if (!db.hasTable("app_user")) {
+            db.runScript("/db/V3__networks_and_users.sql");
+            loadCards(db, Scheme.VISA);
+            loadCards(db, Scheme.RUPAY);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private static void loadCards(Db db, Scheme scheme) throws SQLException {
+        SimCases cases = SimCases.of(scheme);
+        McCards.load(db, cases.cards, cases.firstCardId);
     }
 
     public static void main(String[] args) throws Exception {

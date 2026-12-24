@@ -39,6 +39,42 @@ header p { margin: 2px 0 0; }
 .card { background: var(--surface); border-radius: 16px; padding: 16px 18px; }
 .card + .card { margin-top: 12px; }
 
+/* Frame, home, login and users */
+body.home { background: #f3f4f6; }
+body.home .top { background: linear-gradient(to right, #fb923c, #3b82f6); box-shadow: 0 4px 14px rgba(0,0,0,.12); margin-bottom: 26px; }
+body.home .top header { padding: 26px 0; }
+.nav { display: flex; gap: 8px; align-items: center; }
+.round { color: var(--ink); width: 40px; height: 40px; border: 0; border-radius: 50%; background: rgba(255,255,255,.85); display: grid; place-items: center; }
+.round:hover { background: #fff; }
+.round svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px; margin: 14px 0 34px; }
+.section h2 { font-size: 20px; }
+.section p { margin: 2px 0 0; color: var(--muted); }
+.dash { display: flex; flex-direction: column; text-align: left; background: #fff; border: 0; border-radius: 16px; padding: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.14); transition: transform .25s, box-shadow .25s; }
+.dash:hover { transform: translateY(-4px) scale(1.02); box-shadow: 0 14px 28px rgba(0,0,0,.16); }
+.dash h3 { margin: 14px 0 0; font-size: 19px; }
+.dash p { margin: 3px 0 0; color: var(--muted); }
+.dash .big { margin-top: 14px; font-weight: 700; color: var(--ink); }
+.dash .bad { color: var(--red); }
+.badge { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 19px; }
+.meter { height: 7px; border-radius: 9px; background: #e5e7eb; overflow: hidden; margin-top: 8px; }
+.meter i { display: block; height: 100%; background: #16a34a; }
+.center { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login { width: 100%; max-width: 440px; padding: 32px; }
+.login h1 { text-align: center; color: #fff; font-size: 30px; }
+.login > p { text-align: center; color: #fff; margin: 4px 0 22px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.login label { color: #fff; }
+.login input { padding: 12px 15px; border-radius: 12px; color: var(--ink); background: rgba(255,255,255,.9); }
+.login .btn { padding: 13px; width: 100%; }
+.login .error { background: #fef2f2; border-radius: 12px; padding: 10px 14px; margin: 0; }
+.login .link { background: none; border: 0; color: #fff; text-decoration: underline; justify-self: center; }
+.usersform { grid-template-columns: 1.2fr 1.4fr 1fr 1.2fr auto; }
+dialog { border: 0; border-radius: 18px; padding: 24px; width: min(420px, calc(100vw - 32px)); box-shadow: 0 24px 60px rgba(0,0,0,.35); }
+dialog::backdrop { background: rgba(15,23,42,.5); }
+dialog h2 { margin-bottom: 14px; }
+@media (prefers-reduced-motion: reduce) { .dash { transition: none; } .dash:hover { transform: none; } }
+
 /* Test list */
 aside { position: sticky; top: 14px; }
 .channels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
@@ -95,27 +131,102 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
   aside { position: static; }
   .list { max-height: 300px; }
   form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  label:first-child { grid-column: 1 / -1; }
+  #form label:first-child { grid-column: 1 / -1; }
 }
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="center" id="view-login" hidden>
+  <div class="panel login">
+    <h1 id="login-title">Card Simulator Login</h1>
+    <p id="login-sub">Welcome back. Please sign in.</p>
+    <form class="stack" id="login-form">
+      <label id="f-name" hidden>Full name<input id="login-name" name="name" autocomplete="name"></label>
+      <label id="f-email">Email<input id="login-email" name="email" type="email" autocomplete="username"></label>
+      <label id="f-current" hidden>Current password<input id="login-current" name="current" type="password" autocomplete="current-password"></label>
+      <label id="f-password"><span id="password-label" style="font-weight:600;color:inherit">Password</span><input id="login-password" name="password" type="password"></label>
+      <label id="f-again" hidden>Type the password again<input id="login-again" type="password" autocomplete="new-password"></label>
+      <p class="error" id="login-error" role="alert" hidden></p>
+      <button class="btn primary" id="login-button">Login</button>
+      <button class="link" type="button" id="login-cancel" hidden>Cancel</button>
+    </form>
+  </div>
+</div>
+
+<div id="view-app" hidden>
+<div class="top"><div class="wrap" style="padding-bottom:0">
   <header>
     <div>
-      <h1>Card Simulator</h1>
-      <p>Practice network for POS, ATM and ECOM. Database: <span id="database">…</span></p>
+      <h1 id="title">Card Simulator</h1>
+      <p id="subtitle"></p>
     </div>
     <div class="controls">
-      <span class="pill" id="signed" role="status">Signed off</span>
-      <button class="btn" data-net="001">Sign on</button>
-      <button class="btn" data-net="002">Sign off</button>
-      <button class="btn" data-net="301">Echo</button>
-      <span class="pill" id="issuer" role="status">Issuer down</span>
-      <button class="btn" id="issuer-toggle">Stop issuer</button>
+      <span id="sim-controls" class="controls">
+        <span class="pill" id="signed" role="status">Signed off</span>
+        <button class="btn" data-net="001">Sign on</button>
+        <button class="btn" data-net="002">Sign off</button>
+        <button class="btn" data-net="301">Echo</button>
+        <span class="pill" id="issuer" role="status">Issuer down</span>
+        <button class="btn" id="issuer-toggle">Stop issuer</button>
+      </span>
+      <nav class="nav">
+        <button class="round" id="go-home" title="Home" aria-label="Home"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 9.5V21h14V9.5M10 21v-6h4v6"/></svg></button>
+        <button class="round" id="go-password" title="Change password" aria-label="Change password"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
+        <button class="round" id="logout" title="Log out" aria-label="Log out"><svg viewBox="0 0 24 24"><path d="M9 21H5V3h4M16 17l5-5-5-5M21 12H9"/></svg></button>
+      </nav>
     </div>
   </header>
+</div></div>
 
+<main class="wrap" id="view-home" hidden>
+  <section class="section">
+    <h2>Networks</h2>
+    <p>Choose a network to open its test cases.</p>
+    <div class="grid" id="networks"></div>
+  </section>
+  <section class="section" id="admin-section" hidden>
+    <h2>Administration</h2>
+    <p id="admin-text"></p>
+    <div class="grid">
+      <button class="dash" id="go-users">
+        <span class="badge" style="background:#0f766e" aria-hidden="true">U</span>
+        <h3>Users</h3><p>Create logins, turn them on or off, and reset passwords.</p>
+      </button>
+    </div>
+  </section>
+</main>
+
+<main class="wrap" id="view-users" hidden>
+  <div class="panel">
+    <section class="card">
+      <h2 style="margin-bottom:12px">Create a login</h2>
+      <form class="usersform" id="user-form" autocomplete="off">
+        <label>Full name<input name="name" required maxlength="80"></label>
+        <label>Email<input name="email" type="email" required maxlength="120"></label>
+        <label>Role<select name="role" id="user-role"></select></label>
+        <label>Temporary password<input name="password" type="password" minlength="8" required autocomplete="new-password"></label>
+        <button class="btn primary">Create</button>
+      </form>
+      <p class="hint" id="user-hint" role="status" style="margin:10px 0 0">They must choose their own password the first time they sign in.</p>
+    </section>
+    <section class="card scroll">
+      <table>
+        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Last login</th><th>Created by</th><th></th></tr></thead>
+        <tbody id="user-rows"></tbody>
+      </table>
+    </section>
+  </div>
+</main>
+<dialog id="reset">
+  <form class="stack" id="reset-form">
+    <h2 id="reset-title"></h2>
+    <label>New temporary password<input id="reset-password" type="password" minlength="8" required autocomplete="new-password"></label>
+    <p class="error" id="reset-error" hidden></p>
+    <div class="controls"><button class="btn primary">Reset password</button><button class="btn small" type="button" id="reset-cancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<div class="wrap" id="view-sim" hidden>
   <div class="layout">
     <aside class="panel" aria-label="Test cases">
       <div class="channels" id="channels"></div>
@@ -137,7 +248,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
         <form id="form" autocomplete="off" novalidate>
           <label>Card number<input id="pan" name="pan" inputmode="numeric" maxlength="23"></label>
           <label>Expiry <span>YYMM</span><input id="expiry" name="expiry" inputmode="numeric" maxlength="4"></label>
-          <label>CVC2 / CVV<input id="cvc2" name="cvc2" inputmode="numeric" maxlength="3"></label>
+          <label><span id="cvv-label" style="font-weight:600;color:inherit">CVV</span><input id="cvc2" name="cvc2" inputmode="numeric" maxlength="3"></label>
           <label>PIN <span>empty = none</span><input id="pin" name="pin" inputmode="numeric" maxlength="6"></label>
           <label>Amount<input id="amount" name="amount" inputmode="decimal"></label>
           <label>Currency<select id="currency" name="currency"></select></label>
@@ -173,24 +284,31 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
     </main>
   </div>
 </div>
+</div>
 
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
   const INPUTS = ['pan', 'expiry', 'cvc2', 'pin', 'amount', 'currency', 'expectedCode'];
-  const results = {};          // last result of each test in this session
+  let results = {};            // last result of each test in this session, for the open network
+  let me = null, network = null, mode = 'login';
   let tests = [], channel = 'POS', current = null, busy = false, stopAll = false, previewNo = 0;
 
   for (const c of ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']) $('currency').add(new Option(c, c));
 
   async function post(path, data) {
-    const r = await fetch(path, { method: 'POST', headers: { 'X-Simulator': '1', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(data) });
+    if (network && !data.network) data = { ...data, network };
+    return answer(await fetch(path, { method: 'POST', headers: { 'X-Simulator': '1', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(data) }), path);
+  }
+  const get = async (path, data) => answer(await fetch(path + '?' + new URLSearchParams(data || {})), path);
+  async function answer(r, path) {
     const body = await r.json();
+    if (r.status === 401 && me && path !== '/api/login') { me = null; showLogin('login'); loginError('Your session has ended. Please sign in again.'); }
     if (!r.ok) throw new Error(body.error || 'The request failed.');
     return body;
   }
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const values = () => Object.fromEntries([['id', current.id], ...INPUTS.map((n) => [n, $(n).value])]);
+  const values = () => Object.fromEntries([['network', network], ['id', current.id], ...INPUTS.map((n) => [n, $(n).value])]);
   const edited = () => INPUTS.some((n) => $(n).value.replace(/ /g, '') !== String(current[n]));
 
   function status(s) {
@@ -300,7 +418,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
       const f = el('button', 'btn small', name);
       f.onclick = async () => {
         for (const x of $('files').children) x.setAttribute('aria-pressed', x === f);
-        const res = await fetch('/api/file?' + new URLSearchParams({ folder: r.folder, name }));
+        const res = await fetch('/api/file?' + new URLSearchParams({ network: r.network, folder: r.folder, name }));
         $('file').textContent = await res.text(); $('file').hidden = false;
       };
       return f;
@@ -312,7 +430,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
     t.running = true; drawList();
     try {
       const r = await post('/api/run', data);
-      r.inputs = data; results[t.id] = r; t.last = r.result; status(r);
+      r.inputs = data; r.network = data.network; results[t.id] = r; t.last = r.result; status(r);
       return r;
     } finally { t.running = false; drawList(); }
   }
@@ -334,13 +452,14 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
     if (!$('progress').hidden) { stopAll = true; return; }
     if (busy) return;
     const batch = tests.filter((t) => t.channel === channel && !t.custom);
+    const started = network;
     stopAll = false; setBusy(true); $('progress').hidden = false; $('runall').textContent = 'Stop';
     let done = 0, passed = 0;
     try {
       for (const t of batch) {
-        if (stopAll) break;
+        if (stopAll || network !== started) break;
         $('progress').textContent = `${done} of ${batch.length}`;
-        const r = await run(t, Object.fromEntries([['id', t.id], ...INPUTS.map((n) => [n, t[n]])]));
+        const r = await run(t, Object.fromEntries([['network', network], ['id', t.id], ...INPUTS.map((n) => [n, t[n]])]));
         done++; if (r.result === 'PASS') passed++;
         if (current === t) select(t);
       }
@@ -370,10 +489,153 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
     if (b.dataset.tab === 'files' && $('file').hidden && $('files').firstChild) $('files').firstChild.click();
   };
 
-  fetch('/api/state').then((r) => r.json()).then((s) => {
-    tests = s.tests; $('database').textContent = s.database; status(s); select(tests[0]);
-    if (!s.signedOn) hint('Click Sign on first. Until then the network answers 91 to every transaction.');
-  }).catch(() => { $('t-title').textContent = 'The simulator is not answering. Start run-simulator.cmd again.'; });
+  // ---------------------------------------------------------------- opening a network
+  async function openNetwork(name) {
+    if (network !== name) { results = {}; tests = []; channel = 'POS'; stopAll = true; }
+    network = name;
+    frame('sim', name === 'RUPAY' ? 'RuPay' : name === 'VISA' ? 'Visa' : 'Mastercard', 'Practice network for POS, ATM and ECOM');
+    if (tests.length) return;
+    $('t-id').textContent = ''; $('t-title').textContent = 'Starting the network…'; $('t-desc').textContent = '';
+    $('list').replaceChildren(); $('channels').replaceChildren(); $('rows').replaceChildren(); $('banner').hidden = true;
+    try {
+      const s = await get('/api/state', { network: name });
+      if (network !== name) return;
+      tests = s.tests; status(s);
+      $('cvv-label').textContent = s.securityCode + ' / CVV';
+      $('subtitle').textContent = 'Practice network for POS, ATM and ECOM. Database: ' + s.database;
+      select(tests[0]);
+      if (!s.signedOn) hint('Click Sign on first. Until then the network answers 91 to every transaction.');
+    } catch (e) { $('t-title').textContent = e.message; }
+  }
+
+  // ---------------------------------------------------------------- home
+  const LOOK = { VISA: ['V', '#1d4ed8'], MASTERCARD: ['M', '#c2410c'], RUPAY: ['R', '#15803d'] };
+  async function openHome() {
+    const hour = new Date().getHours();
+    frame('home', `Good ${hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : 'evening'}, ${me.name}`, 'Card Simulator · ' + ROLE[me.role]);
+    $('admin-section').hidden = me.role === 'QA';
+    $('admin-text').textContent = me.role === 'SUPERADMIN' ? 'You manage admins and QA users.' : 'You manage QA users.';
+    try {
+      const h = await get('/api/home');
+      $('networks').replaceChildren(...h.networks.map((n) => {
+        const b = el('button', 'dash');
+        const badge = el('span', 'badge', LOOK[n.network][0]); badge.style.background = LOOK[n.network][1]; badge.setAttribute('aria-hidden', 'true');
+        const meter = el('div', 'meter'), fill = el('i'); fill.style.width = 100 * n.passed / n.tests + '%'; meter.append(fill);
+        b.append(badge, el('h3', null, n.name), el('p', null, `${n.tests} test cases: POS, ATM and ECOM`), el('p', 'big', `${n.passed} of ${n.tests} passed`), meter);
+        if (n.failed) b.append(el('p', 'bad', `${n.failed} failed`));
+        b.append(el('p', null, n.lastRun ? `Last run ${n.lastRun}${n.lastBy ? ' by ' + n.lastBy : ''}` : 'Not run yet'));
+        b.onclick = () => { location.hash = n.network.toLowerCase(); };
+        return b;
+      }));
+    } catch (e) { $('networks').replaceChildren(el('p', 'error', e.message)); }
+  }
+
+  // ---------------------------------------------------------------- users
+  const ROLE = { SUPERADMIN: 'Super admin', ADMIN: 'Admin', QA: 'QA' };
+  let resetId = null;
+  async function openUsers() {
+    frame('users', 'Users', me.role === 'SUPERADMIN' ? 'Admins and QA users' : 'QA users');
+    $('user-role').replaceChildren(...(me.role === 'SUPERADMIN' ? ['QA', 'ADMIN'] : ['QA']).map((r) => new Option(ROLE[r], r)));
+    try { drawUsers(await get('/api/users')); } catch (e) { userHint(e.message, true); }
+  }
+  function userHint(text, error) { $('user-hint').textContent = text; $('user-hint').className = error ? 'error' : 'hint'; }
+  function drawUsers(list) {
+    $('user-rows').replaceChildren(...list.map((u) => {
+      const tr = el('tr'), state = el('td');
+      state.append(el('span', 'tag ' + (u.active ? 'PASS' : 'FAIL'), u.active ? 'Active' : 'Off'));
+      if (u.active && u.mustChange) state.append(el('small', null, 'temporary password'));
+      const toggle = el('button', 'btn small', u.active ? 'Turn off' : 'Turn on');
+      toggle.onclick = () => userAction('/api/users/active', { id: u.id, active: !u.active }, `${u.name} is now ${u.active ? 'off' : 'on'}.`);
+      const reset = el('button', 'btn small', 'Reset password');
+      reset.onclick = () => { resetId = u.id; $('reset-title').textContent = 'Reset password for ' + u.name; $('reset-password').value = ''; $('reset-error').hidden = true; $('reset').showModal(); };
+      const act = el('td'), row = el('div', 'controls'); row.append(toggle, reset); act.append(row);
+      tr.append(el('td', null, u.name), el('td', null, u.email), el('td', null, ROLE[u.role]), state, el('td', null, u.lastLogin || 'never'), el('td', null, u.createdBy), act);
+      return tr;
+    }));
+    if (!list.length) { const td = el('td', 'none', 'No logins yet. Create the first one above.'); td.colSpan = 7; const tr = el('tr'); tr.append(td); $('user-rows').append(tr); }
+  }
+  async function userAction(path, data, done) {
+    try { drawUsers(await post(path, data)); userHint(done); return true; } catch (e) { userHint(e.message, true); return false; }
+  }
+  $('user-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target));
+    if (await userAction('/api/users', data, `Login created for ${data.name}. Give them the temporary password yourself.`)) e.target.reset();
+  };
+  $('reset-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      drawUsers(await post('/api/users/password', { id: resetId, password: $('reset-password').value }));
+      $('reset').close(); userHint('Password reset. They must choose a new one at the next sign-in.');
+    } catch (err) { $('reset-error').textContent = err.message; $('reset-error').hidden = false; }
+  };
+  $('reset-cancel').onclick = () => $('reset').close();
+
+  // ---------------------------------------------------------------- sign in
+  const LOGIN = {
+    login: ['Card Simulator Login', 'Welcome back. Please sign in.', 'Password', 'Login', ['email', 'password']],
+    setup: ['Welcome', 'Create the super admin login to get started.', 'Password (8 or more characters)', 'Create super admin', ['name', 'email', 'password', 'again']],
+    change: ['Change password', 'Choose a new password.', 'New password (8 or more characters)', 'Save password', ['current', 'password', 'again']],
+  };
+  function showLogin(m) {
+    mode = m;
+    const [title, sub, label, button, fields] = LOGIN[m];
+    $('login-title').textContent = title; $('login-sub').textContent = m === 'change' && me.mustChange ? 'Your password is temporary. Choose your own to continue.' : sub;
+    $('password-label').textContent = label; $('login-button').textContent = button;
+    for (const f of ['name', 'email', 'current', 'password', 'again']) { $('f-' + f).hidden = !fields.includes(f); $('login-' + f).required = fields.includes(f); if (f !== 'email') $('login-' + f).value = ''; }
+    $('login-password').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+    $('login-cancel').hidden = m !== 'change'; $('login-cancel').textContent = me && me.mustChange ? 'Log out' : 'Cancel';
+    $('login-error').hidden = true;
+    document.body.className = ''; $('view-login').hidden = false; $('view-app').hidden = true;
+    $('login-' + fields[0]).focus();
+  }
+  function loginError(text) { $('login-error').textContent = text; $('login-error').hidden = false; }
+  $('login-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const password = $('login-password').value;
+    if (mode !== 'login' && password !== $('login-again').value) { loginError('The two passwords are not the same.'); return; }
+    $('login-button').disabled = true;
+    try {
+      if (mode === 'change') {
+        await post('/api/password', { current: $('login-current').value, password });
+        me.mustChange = false;
+      } else {
+        me = (await post(mode === 'setup' ? '/api/setup' : '/api/login', { name: $('login-name').value, email: $('login-email').value, password })).user;
+      }
+      for (const f of ['current', 'password', 'again']) $('login-' + f).value = '';
+      route();
+    } catch (err) { loginError(err.message); } finally { $('login-button').disabled = false; }
+  };
+  $('login-cancel').onclick = () => { if (me.mustChange) $('logout').click(); else { location.hash = 'home'; route(); } };
+  $('logout').onclick = async () => {
+    stopAll = true;
+    try { await post('/api/logout', {}); } catch { /* the session is gone either way */ }
+    me = null; network = null; tests = []; results = {}; $('login-email').value = ''; location.hash = ''; showLogin('login');
+  };
+  $('go-home').onclick = () => { location.hash = 'home'; };
+  $('go-users').onclick = () => { location.hash = 'users'; };
+  $('go-password').onclick = () => { location.hash = 'password'; };
+
+  // ---------------------------------------------------------------- pages
+  function frame(view, title, subtitle) {
+    $('view-login').hidden = true; $('view-app').hidden = false;
+    for (const v of ['home', 'users', 'sim']) $('view-' + v).hidden = v !== view;
+    document.body.className = view === 'home' ? 'home' : '';
+    $('sim-controls').hidden = view !== 'sim'; $('go-home').hidden = view === 'home';
+    $('title').textContent = title; $('subtitle').textContent = subtitle; document.title = title + ' · Card Simulator';
+  }
+  function route() {
+    if (!me) return;
+    if (me.mustChange) { showLogin('change'); return; }
+    const page = location.hash.slice(1);
+    if (['visa', 'mastercard', 'rupay'].includes(page)) openNetwork(page.toUpperCase());
+    else if (page === 'users' && me.role !== 'QA') openUsers();
+    else if (page === 'password') showLogin('change');
+    else openHome();
+  }
+  addEventListener('hashchange', route);
+  get('/api/session').then((s) => { me = s.user; if (me) route(); else showLogin(s.setupNeeded ? 'setup' : 'login'); })
+    .catch(() => { showLogin('login'); loginError('The simulator is not answering. Start run-simulator.cmd again.'); });
 })();
 </script>
 </body>

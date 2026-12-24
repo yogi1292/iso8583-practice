@@ -33,7 +33,7 @@ final class McMessages {
         return factory.balanceInquiry(pan, expiry, pin);
     }
 
-    /** 0100, card not present (DE 22 = 810). DE 48 carries CVC2, the security level and the 3-D Secure proof. */
+    /** 0100, card not present (DE 22 = 810). The security code and 3-D Secure data go where the card's network wants them. */
     ISOMsg ecom(String pan, String expiry, long amount, Iso.Currency ccy, String cvc2, boolean authenticated) throws ISOException {
         ISOMsg m = at(factory.purchase(pan, expiry, amount, null), ccy);
         m.set(18, "5732");
@@ -41,11 +41,7 @@ final class McMessages {
         m.set(42, "WEBSHOP00000001");
         m.set(43, ccy == null ? String.format("%-25s%-13s%2s", "PRACTICE WEBSHOP", "MUMBAI", "IN")
                 : String.format("%-25s%-13s%2s", "PRACTICE WEBSHOP", ccy.city(), ccy.countryAlpha()));
-        De48 de48 = new De48().set(De48.SECURITY_LEVEL, authenticated ? FULL_3DS : NO_3DS).set(De48.CVC2, cvc2);
-        if (authenticated) {
-            de48.set(De48.AAV, PracticeHsm.aav(pan, m.getString(42), m.getString(4), m.getString(49)));
-        }
-        de48.writeTo(m);
+        Ecom.write(m, authenticated, cvc2);
         return m;
     }
 
