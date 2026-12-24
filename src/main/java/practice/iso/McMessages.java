@@ -14,6 +14,7 @@ final class McMessages {
     static final String FULL_3DS = "212";
 
     private final MessageFactory factory = new MessageFactory();
+    private int counter;
 
     ISOMsg network(String code) throws ISOException {
         return factory.network(code);
@@ -43,6 +44,18 @@ final class McMessages {
                 : String.format("%-25s%-13s%2s", "PRACTICE WEBSHOP", ccy.city(), ccy.countryAlpha()));
         Ecom.write(m, authenticated, cvc2);
         return m;
+    }
+
+    /** 0100, contactless chip card. With a PIN the customer typed it after the tap; DE 22 stays 071. */
+    ISOMsg tap(String pan, String expiry, long amount, Iso.Currency ccy, String pin) throws ISOException {
+        ISOMsg m = pos(pan, expiry, amount, ccy, pin);
+        Emv.tap(m, ++counter);
+        return m;
+    }
+
+    /** The card's transaction counter (ATC): the next tap uses the number after this one. */
+    void lastCounter(int value) {
+        counter = value;
     }
 
     ISOMsg reversal(ISOMsg original, Long keepAmount, String reason) throws ISOException {

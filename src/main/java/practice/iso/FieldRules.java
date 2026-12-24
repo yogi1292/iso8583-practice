@@ -40,7 +40,7 @@ final class FieldRules {
             Map.entry(4, "Transaction amount"), Map.entry(6, "Cardholder billing amount"), Map.entry(7, "Transmission date and time"),
             Map.entry(10, "Conversion rate, billing"), Map.entry(11, "STAN"), Map.entry(12, "Local time"), Map.entry(13, "Local date"),
             Map.entry(14, "Expiry date"), Map.entry(15, "Settlement date"), Map.entry(18, "Merchant category code"),
-            Map.entry(19, "Acquirer country"), Map.entry(22, "POS entry mode"), Map.entry(25, "POS condition code"),
+            Map.entry(19, "Acquirer country"), Map.entry(22, "POS entry mode"), Map.entry(23, "Card sequence number"), Map.entry(35, "Track 2 data"), Map.entry(55, "Chip data"), Map.entry(25, "POS condition code"),
             Map.entry(32, "Acquirer ID"), Map.entry(37, "Retrieval reference (RRN)"), Map.entry(38, "Authorization code"),
             Map.entry(39, "Response code"), Map.entry(41, "Terminal ID"), Map.entry(42, "Merchant ID"),
             Map.entry(43, "Merchant name and location"), Map.entry(44, "Security code result"), Map.entry(48, "Additional data"), Map.entry(49, "Transaction currency"),
@@ -49,6 +49,9 @@ final class FieldRules {
 
     /** These differ on every send, so a preview cannot show them. */
     private static final List<Integer> SET_WHEN_SENT = List.of(7, 11, 12, 37, 90);
+
+    /** With these answers the issuer has not accepted the chip data, so it sends no proof back. */
+    private static final List<String> NO_CHIP_ANSWER = List.of("14", "30", "63", "94", "96");
 
     private FieldRules() {
     }
@@ -75,6 +78,9 @@ final class FieldRules {
             boolean varies = preview && SET_WHEN_SENT.contains(f);
             String sentText = !sent.hasField(f) ? null : varies ? "set when sent" : show(sent, f);
             Rule rule = rules.get(f);
+            if (preview && f == 55 && rule.kind() == Kind.EQUALS) {
+                rule = new Rule(rule.kind(), rule.value(), "issuer proof (ARPC)" + (code.equals("41") || code.equals("43") ? " + block script" : ""), rule.why());
+            }
             if (varies) {
                 rule = new Rule(rule.kind(), rule.value(), "same as sent", rule.why());
             }
@@ -91,7 +97,7 @@ final class FieldRules {
                 r.put(f, new Rule(Kind.EQUALS, sent.getString(f), show(sent, f), "sent back unchanged"));
             }
         }
-        for (int f : new int[] {14, 52}) {
+        for (int f : new int[] {14, 35, 52}) {
             if (sent.hasField(f)) {
                 r.put(f, absent("sensitive, so it must not be sent back"));
             }
@@ -123,6 +129,15 @@ final class FieldRules {
             r.put(10, new Rule(Kind.EQUALS, Iso.rateField(ccy.rate4()), Iso.rateField(ccy.rate4()) + " (" + Iso.rateText(Iso.rateField(ccy.rate4()))
                     + ")", "today's practice rate"));
             r.put(51, equal(Iso.INR, "the card is billed in INR"));
+        }
+        if (sent.hasField(55)) {
+            String arqc = Emv.decode(sent.getString(55)).get(Emv.CRYPTOGRAM);
+            if (by == SimCases.By.ISSUER && arqc != null && !NO_CHIP_ANSWER.contains(code)) {
+                String answer = Emv.answer(arqc, code);
+                r.put(55, new Rule(Kind.EQUALS, answer, Emv.describe(answer), "tag 91 proves to the card that its issuer decided " + code));
+            } else {
+                r.put(55, absent(by != SimCases.By.ISSUER ? "only the issuer can answer the card" : "the issuer does not answer chip data it cannot trust"));
+            }
         }
         ISOMsg want = (ISOMsg) sent.clone();
         Ecom.hideSecurityCode(want, null);
@@ -180,6 +195,8 @@ final class FieldRules {
         return switch (f) {
             case 2 -> Iso.maskPan(v);
             case 10 -> v + " (" + Iso.rateText(v) + ")";
+            case 35 -> Emv.maskTrack2(v);
+            case 55 -> Emv.describe(v);
             case 39 -> v + " " + Iso.describeCode(v);
             case 43 -> v.replaceAll(" +", " ").trim();
             case 44, 48, 60, 126 -> Ecom.describe(m, f);

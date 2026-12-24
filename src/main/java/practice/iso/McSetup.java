@@ -33,6 +33,10 @@ public final class McSetup {
             loadCards(db, Scheme.RUPAY);
             changed = true;
         }
+        if (!db.hasTable("card_chip")) {
+            db.runScript("/db/V4__contactless_chip.sql");
+            changed = true;
+        }
         return changed;
     }
 

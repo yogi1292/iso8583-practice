@@ -35,6 +35,21 @@ final class PracticeHsm {
         return hex("AAV|" + pan + "|" + merchantId.trim() + "|" + amount + "|" + currency).substring(0, 28);
     }
 
+    /** The chip card's cryptogram over the transaction it approved (ARQC). A real card makes it with its own key. */
+    static String arqc(String pan, String sequence, String data) {
+        return hex("ARQC|" + pan + "|" + sequence + "|" + data).substring(0, 16).toUpperCase();
+    }
+
+    /** The issuer's answer to that cryptogram and its response code (ARPC), so the card knows who decided. */
+    static String arpc(String arqc, String code) {
+        return hex("ARPC|" + arqc + "|" + code).substring(0, 16).toUpperCase();
+    }
+
+    /** Protects an issuer script, so nobody else can send commands to the card. */
+    static String scriptMac(String arqc) {
+        return hex("SCRIPT|" + arqc).substring(0, 16).toUpperCase();
+    }
+
     private static String hex(String data) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

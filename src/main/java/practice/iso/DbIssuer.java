@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.Map;
 import java.util.Random;
 
 import org.jpos.iso.ISOException;
@@ -34,6 +35,8 @@ final class DbIssuer implements Issuer {
         long fee;
         String cvc2Result;
         boolean balanceInquiry;
+        /** The card's cryptogram once it has been checked, or null. */
+        String arqc;
 
         Decision with(String code, String reason) {
             this.code = code;
@@ -41,6 +44,9 @@ final class DbIssuer implements Issuer {
             return this;
         }
     }
+
+    /** Above this a contactless tap needs a PIN. */
+    static final long NO_PIN_LIMIT = 5_000_00;
 
     private final Db db;
     private final Random random = new Random();
@@ -115,6 +121,9 @@ final class DbIssuer implements Issuer {
         if (d.cvc2Result != null) {
             Ecom.setResult(resp, d.cvc2Result);
         }
+        if (d.arqc != null) {
+            resp.set(55, Emv.answer(d.arqc, d.code));
+        }
         if (!"00".equals(d.code)) {
             return new Outcome(resp, d.reason, 0);
         }
@@ -143,6 +152,10 @@ final class DbIssuer implements Issuer {
             return d.with("14", "no card with this PAN");
         }
         d.card = card;
+        Decision chip = req.hasField(55) ? checkChip(req, d, card) : null;
+        if (chip != null) {
+            return chip;
+        }
         switch (card.str("status")) {
             case "LOST":
                 return d.with("41", "card is reported lost");
@@ -200,6 +213,9 @@ final class DbIssuer implements Issuer {
             return d.with("61", "INR " + Iso.inr(d.billed) + " is over the " + channel + " per-transaction limit of INR "
                     + Iso.inr(limit.minor("per_txn_limit")));
         }
+        if (d.arqc != null && !req.hasField(52) && d.billed > NO_PIN_LIMIT) {
+            return d.with("61", "INR " + Iso.inr(d.billed) + " is over the INR " + Iso.inr(NO_PIN_LIMIT) + " limit for a tap without a PIN");
+        }
         long usedToday = db.first("SELECT COALESCE(SUM(a.billing_amount), 0) AS used FROM auth_txn a WHERE a.card_id = ?"
                 + " AND a.channel = ? AND a.business_date = ? AND a.status = 'APPROVED' AND a.mti IN ('0100', '0200')"
                 + " AND a.recorded_at >= (SELECT COALESCE(c.limits_reset_at, a.recorded_at) FROM card c WHERE c.card_id = a.card_id)",
@@ -233,6 +249,33 @@ final class DbIssuer implements Issuer {
             return tries >= 3 ? d.with("75", "wrong PIN, 3rd try: PIN is now locked") : d.with("55", "wrong PIN (try " + tries + " of 3)");
         }
         db.update("UPDATE card SET wrong_pin_tries = 0 WHERE card_id = ?", card.num("card_id"));
+        return null;
+    }
+
+    /** The card's cryptogram proves the card is real and nobody changed the transaction. The counter stops it being used twice. */
+    private Decision checkChip(ISOMsg req, Decision d, Db.Row card) throws SQLException {
+        Map<String, String> tags = Emv.decode(req.getString(55));
+        String missing = Emv.missing(tags);
+        if (missing != null) {
+            return d.with("30", "format error: tag " + missing + " is missing from DE 55");
+        }
+        if (!Emv.cryptogram(req, tags).equals(tags.get(Emv.CRYPTOGRAM))) {
+            return d.with("63", "the chip cryptogram is not valid for this card and transaction");
+        }
+        if (!tags.get("9F02").equals(req.getString(4)) || !tags.get("5F2A").equals("0" + req.getString(49))) {
+            return d.with("63", "the amount or currency is not the one the card approved in DE 55");
+        }
+        long counter = Long.parseLong(tags.get(Emv.COUNTER), 16);
+        Db.Row seen = db.first("SELECT last_atc FROM card_chip WHERE card_id = ?", card.num("card_id"));
+        if (seen != null && counter <= seen.num("last_atc")) {
+            return d.with("63", "chip counter " + counter + " was already used (last seen " + seen.num("last_atc") + "): possible replay");
+        }
+        if (seen == null) {
+            db.insert("card_chip", null, "card_id", card.num("card_id"), "last_atc", counter, "seen_at", LocalDateTime.now());
+        } else {
+            db.update("UPDATE card_chip SET last_atc = ?, seen_at = ? WHERE card_id = ?", counter, LocalDateTime.now(), card.num("card_id"));
+        }
+        d.arqc = tags.get(Emv.CRYPTOGRAM);
         return null;
     }
 

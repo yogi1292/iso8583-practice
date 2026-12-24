@@ -31,7 +31,7 @@ This opens http://localhost:8090 in your browser. It needs no other window, beca
 The first time, the page asks you to create the **super admin** login. There is no built-in password. After signing in, the home page shows a card for **Visa**, **Mastercard** and **RuPay**, each with its latest results. Open one to reach its test cases:
 
 1. Click **Sign on**. Until then the network answers 91. Each network has its own sign-on.
-2. Choose **POS**, **ATM**, **ECOM** or **Network** (sign-on, sign-off and echo tests), then a test case on the left. You see its description, the data elements to be sent and what is expected back.
+2. Choose **POS**, **ATM**, **ECOM** or **Network** (sign-on, sign-off and echo tests), or **Tap** on RuPay (contactless chip tests), then a test case on the left. You see its description, the data elements to be sent and what is expected back.
 3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
 4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
 5. **Run all** runs every test case for that channel.
@@ -53,6 +53,8 @@ New users get a temporary password and must change it the first time. Five wrong
 | Wrong security code | N7 | 05 | 05 |
 | Network reference | DE 62 | DE 63 | DE 63 |
 | Reversal | 0400 | 0420 | 0420 |
+
+RuPay also has 14 contactless tests. A tap sends DE 23, 35 and chip data in DE 55. The issuer checks the cryptogram and the chip counter, and answers the card in tag 91. The tags are the public EMV ones, but the cryptograms are practice values. These tests are our own, not NPCI's test plan.
 
 These are simplified practice layouts, and the RuPay one mirrors Mastercard. Check each network's own specification before relying on them.
 
@@ -119,7 +121,7 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 234 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 250 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database
@@ -387,7 +389,8 @@ src/main/java/practice/iso/
   McSetup.java         Creates and resets the tables
   Db.java              Database access
   De48.java            DE 48 subelements
-  PracticeHsm.java     PIN, CVC2 and 3-D Secure checks
+  PracticeHsm.java     PIN, CVC2, 3-D Secure and chip cryptogram checks
+  Emv.java             Contactless chip data (DE 55): build, read and describe
   Channel.java         POS, ATM or ECOM
   SimWeb.java          Web server for the simulator pages
   Users.java           Logins, roles, password hashing and sessions
@@ -401,6 +404,7 @@ src/main/resources/db/
   V1__phase1.sql       Tables and reference data
   V2__simulator.sql    Test results for the web simulator
   V3__networks_and_users.sql   Visa and RuPay, and logins
+  V4__contactless_chip.sql     Last chip counter seen for each card
 src/main/resources/web/
   index.html           The simulator page
 src/test/java/practice/iso/

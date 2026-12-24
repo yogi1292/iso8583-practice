@@ -4,6 +4,7 @@ import static practice.iso.Channel.ATM;
 import static practice.iso.Channel.ECOM;
 import static practice.iso.Channel.NET;
 import static practice.iso.Channel.POS;
+import static practice.iso.Channel.TAP;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +16,7 @@ final class SimCases {
     /** What happens around the message under test. */
     enum Scenario {
         SINGLE, BALANCE, DUPLICATE, PIN_LOCK, DAILY_LIMIT, TAMPERED, REVERSAL, PARTIAL_REVERSAL, UNKNOWN_REVERSAL,
-        ISSUER_DOWN, ISSUER_SLOW
+        ISSUER_DOWN, ISSUER_SLOW, BAD_CRYPTOGRAM, NO_CRYPTOGRAM, REPLAY
     }
 
     /** Who should answer. It decides which data elements come back. */
@@ -195,6 +196,39 @@ final class SimCases {
         return c;
     }
 
+    /** Taps with chip data in DE 55. Our own practice cases, built on public EMV tags; not NPCI's test plan. */
+    private void contactless(List<Case> t) {
+        By iss = By.ISSUER;
+        add(t, "TAP-01", TAP, "Tap approved without a PIN", "INR 250.00. DE 55 carries the chip data with the card's cryptogram. The issuer checks it, approves, and answers the card with its own proof in tag 91.")
+                .amount(250_00, "INR").holds(250_00);
+        add(t, "TAP-02", TAP, "Tap at the no-PIN limit", "Exactly INR 5,000.00, the most this issuer accepts for a tap without a PIN.")
+                .amount(5_000_00, "INR").holds(5_000_00);
+        add(t, "TAP-03", TAP, "Tap just over the no-PIN limit", "INR 5,000.01 without a PIN. One paisa over, so the issuer declines with 61.")
+                .amount(5_000_01, "INR").expect(iss, "61");
+        add(t, "TAP-04", TAP, "Larger tap with a PIN", "INR 6,000.00. The customer taps and then enters the PIN. DE 22 is still 071, and DE 52 is sent.")
+                .pin("1234").amount(6_000_00, "INR").holds(6_000_00);
+        add(t, "TAP-05", TAP, "Tap with a wrong PIN", "The cryptogram is right but the PIN is not. The issuer declines with 55 and still sends its proof in tag 91.")
+                .pin("9999").amount(6_000_00, "INR").expect(iss, "55");
+        add(t, "TAP-06", TAP, "Wrong cryptogram", "Tag 9F26 does not fit the card, as with a copied chip. The issuer declines with 63 and sends no chip data back.")
+                .amount(250_00, "INR").expect(iss, "63").scenario(Scenario.BAD_CRYPTOGRAM);
+        add(t, "TAP-07", TAP, "Amount changed after the tap", "The card approved INR 100.00, but DE 4 says INR 9,000.00. It no longer matches tag 9F02, so the issuer declines with 63.")
+                .amount(100_00, "INR").expect(iss, "63").scenario(Scenario.TAMPERED);
+        add(t, "TAP-08", TAP, "Same chip data used twice", "An approved tap's DE 55 is copied into a new purchase with a new STAN. The chip counter (9F36) was already used, so the issuer declines with 63. Only the first hold exists.")
+                .amount(300_00, "INR").expect(iss, "63").scenario(Scenario.REPLAY).holds(300_00);
+        add(t, "TAP-09", TAP, "Cryptogram missing", "Tag 9F26 is left out of DE 55. The issuer declines with 30, format error.")
+                .amount(250_00, "INR").expect(iss, "30").scenario(Scenario.NO_CRYPTOGRAM);
+        add(t, "TAP-10", TAP, "Insufficient funds", "INR 501.00 on a card with INR 500.00. The issuer declines with 51, and its proof in tag 91 covers the decline too.")
+                .use(low).amount(501_00, "INR").expect(iss, "51");
+        add(t, "TAP-11", TAP, "Lost card: issuer blocks the chip", "The issuer declines with 41 and adds a script in tag 72 that tells the card to block itself.")
+                .use(lost).amount(250_00, "INR").expect(iss, "41");
+        add(t, "TAP-12", TAP, "Foreign tap in USD", "USD 20.00 in New York is INR 1,680.00, plus 3.5% markup. The cryptogram covers the USD amount; the no-PIN limit is checked in INR.")
+                .amount(20_00, "USD").holds(1_738_80);
+        add(t, "TAP-13", TAP, "Tap reversed", "The terminal fails after the approval and sends a 0420. The hold is released and nothing goes to the outgoing file.")
+                .amount(400_00, "INR").scenario(Scenario.REVERSAL);
+        add(t, "TAP-14", TAP, "Issuer down: stand-in approves", "The network approves INR 900.00 for the issuer. It cannot answer the card, so there is no DE 55 in the response.")
+                .amount(900_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN).holds(900_00);
+    }
+
     private List<Case> build() {
         String code = securityCodeName(scheme);
         String codeResult = scheme == Scheme.VISA ? "DE 44" : "DE 48";
@@ -341,6 +375,10 @@ final class SimCases {
                 .expect(net, "30").network(List.of(on), "");
         add(t, "NET-10", NET, "Echo while the issuer is down", "The issuer is stopped, yet the echo is still answered 00. An echo proves only the line to the network, not that the issuer is available.")
                 .expect(net, "00").network(List.of(on), echo).scenario(Scenario.ISSUER_DOWN);
+
+        if (scheme == Scheme.RUPAY) {
+            contactless(t);
+        }
 
         for (Channel channel : List.of(POS, ATM, ECOM)) {
             Case c = add(t, channel + "-ANY", channel, "Your own " + channel + " transaction", "Type any card details and amount, choose the response code you expect, and submit. The account balances are not checked.")

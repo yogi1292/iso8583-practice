@@ -118,6 +118,30 @@ class SimulatorTest {
     }
 
     @Test
+    @DisplayName("Contactless: the log lists the chip tags, and track 2 never shows the full card number")
+    void chipLog() throws Exception {
+        SimCases.Case c = SimCases.of(Scheme.RUPAY).byId("TAP-01");
+        Map<String, Object> r = SIMULATORS.get(Scheme.RUPAY).run(c, inputs(c), "00", "test");
+        String log = (String) r.get("log");
+        assertTrue(log.contains("9F26  Application cryptogram (ARQC)"), log);
+        assertTrue(log.contains("91    Issuer authentication (ARPC + code)"), log);
+        assertFalse(log.contains(c.pan), "full card number in the log");
+        assertEquals(14, SimCases.of(Scheme.RUPAY).all.stream().filter(t -> t.channel == Channel.TAP).count());
+        assertEquals(0, MC.all.stream().filter(t -> t.channel == Channel.TAP).count());
+    }
+
+    @Test
+    @DisplayName("Contactless: a wrong issuer proof turns the DE 55 check red")
+    void wrongIssuerProof() throws Exception {
+        org.jpos.iso.ISOMsg req = new McMessages().tap("6521000000000015", "2912", 250_00, null, null);
+        org.jpos.iso.ISOMsg resp = AuthEngine.respond(req, "00");
+        resp.set(55, Emv.answer("0123456789ABCDEF", "00"));
+        FieldRules.Check chip = FieldRules.compare(req, resp, Scheme.RUPAY, SimCases.By.ISSUER, "00", null, false).stream()
+                .filter(k -> k.field().equals("55")).findFirst().orElseThrow();
+        assertEquals("FAIL", chip.result(), chip.note());
+    }
+
+    @Test
     @DisplayName("Other cards keep their balances and open holds")
     void otherCardsUntouched() throws Exception {
         check.update("UPDATE account SET ledger_balance = 123.45, hold_balance = 10 WHERE account_id = 1");
@@ -141,6 +165,9 @@ class SimulatorTest {
             assertFalse(McSetup.update(old), "a second update has nothing to do");
             assertEquals(777_00, old.first("SELECT ledger_balance FROM account WHERE account_id = 1").minor("ledger_balance"));
             assertEquals(McCards.ALL.size() + 3 * MC.cards.size(), old.first("SELECT COUNT(*) AS n FROM card").num("n"));
+            old.dropTables();
+            assertFalse(old.hasTable("card_chip"));
+            assertFalse(old.hasTable("card"), "reset must drop everything");
         }
     }
 

@@ -181,6 +181,9 @@ final class Simulator implements AutoCloseable {
         boolean wasSignedOn = signedOn;
         LocalDateTime started = LocalDateTime.now();
         StringBuilder log = new StringBuilder(scheme.displayName + "  " + c.id + "  " + c.title + "\n" + c.description + "\nStarted " + started.format(TIME) + " by " + runBy + "\n");
+        Db.Row chip = db.first("SELECT k.last_atc FROM card_chip k JOIN card c ON c.card_id = k.card_id WHERE c.pan = ?", in.pan());
+        db.commit();
+        messages.lastCounter(chip == null ? 0 : (int) chip.num("last_atc"));
         Messages m = build(c, in, messages);
 
         boolean stopped = c.scenario == Scenario.ISSUER_DOWN && issuer != null;
@@ -267,6 +270,18 @@ final class Simulator implements AutoCloseable {
                 yield reversal(from, original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep);
             }
             case UNKNOWN_REVERSAL -> reversal(from, request(c, in, from, in.amount()), null);
+            case BAD_CRYPTOGRAM, NO_CRYPTOGRAM -> {
+                ISOMsg m = request(c, in, from, in.amount());
+                Emv.replace(m, Emv.CRYPTOGRAM, c.scenario == Scenario.NO_CRYPTOGRAM ? null : "0123456789ABCDEF");
+                yield m;
+            }
+            case REPLAY -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                before.add(original);
+                ISOMsg copy = request(c, in, from, in.amount());
+                copy.set(55, original.getString(55));
+                yield copy;
+            }
             case TAMPERED -> {
                 ISOMsg m = request(c, in, from, in.amount());
                 m.set(4, String.format("%012d", 9_000_00));
@@ -289,6 +304,7 @@ final class Simulator implements AutoCloseable {
         String pin = in.pin().isEmpty() ? null : in.pin();
         ISOMsg m = switch (c.channel) {
             case POS, NET -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
+            case TAP -> from.tap(in.pan(), in.expiry(), amount, ccy, pin);
             case ATM -> from.atm(in.pan(), in.expiry(), amount, ccy, pin);
             case ECOM -> from.ecom(in.pan(), in.expiry(), amount, ccy, in.cvc2(), c.authenticated);
         };

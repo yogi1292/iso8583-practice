@@ -104,6 +104,12 @@ final class MessagePrinter {
         if (field == 52) {
             return ISOUtil.hexString(m.getBytes(52)) + "  (format 0 PIN block, not encrypted here)";
         }
+        if (field == 35) {
+            return Emv.maskTrack2(m.getString(35));
+        }
+        if (field == 55) {
+            return "chip data\n" + Emv.lines(m.getString(55), "           ");
+        }
         Object value = m.getValue(field);
         return value instanceof byte[] ? ISOUtil.hexString((byte[]) value) : "[" + m.getString(field) + "]";
     }

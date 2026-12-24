@@ -77,7 +77,7 @@ dialog h2 { margin-bottom: 14px; }
 
 /* Test list */
 aside { position: sticky; top: 14px; }
-.channels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+.channels { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 6px; margin-bottom: 10px; }
 .channels button { border: 0; border-radius: 12px; padding: 9px 2px; font-weight: 700; background: rgba(255,255,255,.55); }
 .channels button[aria-pressed="true"] { background: #fff; box-shadow: inset 0 -3px 0 var(--orange); }
 .channels small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
@@ -292,6 +292,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
   const INPUTS = ['pan', 'expiry', 'cvc2', 'pin', 'amount', 'currency', 'expectedCode'];
   let results = {};            // last result of each test in this session, for the open network
   let me = null, network = null, mode = 'login';
+  const NAMES = { NET: 'Network', TAP: 'Tap' };
   let tests = [], channel = 'POS', current = null, busy = false, stopAll = false, previewNo = 0;
 
   for (const c of ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']) $('currency').add(new Option(c, c));
@@ -327,9 +328,9 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
 
   function drawList() {
     const box = $('channels');
-    box.replaceChildren(...['POS', 'ATM', 'ECOM', 'NET'].map((c) => {
+    box.replaceChildren(...['POS', 'TAP', 'ATM', 'ECOM', 'NET'].filter((c) => tests.some((t) => t.channel === c)).map((c) => {
       const mine = tests.filter((t) => t.channel === c && !t.custom);
-      const b = el('button', null, c === 'NET' ? 'Network' : c);
+      const b = el('button', null, NAMES[c] || c);
       b.append(el('small', null, `${mine.filter((t) => t.last === 'PASS').length} / ${mine.length}`));
       b.title = 'Passed / total';
       b.setAttribute('aria-pressed', c === channel);
@@ -348,7 +349,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
     }));
     $('list').scrollTop = top;
     if (stopAll !== null && !$('progress').hidden) return;
-    $('runall').textContent = 'Run all ' + (channel === 'NET' ? 'network' : channel);
+    $('runall').textContent = 'Run all ' + (channel === 'NET' ? 'network' : NAMES[channel] || channel);
   }
 
   function select(t) {
@@ -465,7 +466,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
         done++; if (r.result === 'PASS') passed++;
         if (current === t) select(t);
       }
-      hint(`${passed} of ${done} ${batch[0].channel === 'NET' ? 'network' : batch[0].channel} tests passed.`, passed < done);
+      hint(`${passed} of ${done} ${batch[0].channel === 'NET' ? 'network' : NAMES[batch[0].channel] || batch[0].channel} tests passed.`, passed < done);
     } catch (err) { hint(err.message, true); } finally {
       $('progress').hidden = true; setBusy(false); drawList();
     }
@@ -523,7 +524,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
         const b = el('button', 'dash');
         const badge = el('span', 'badge', LOOK[n.network][0]); badge.style.background = LOOK[n.network][1]; badge.setAttribute('aria-hidden', 'true');
         const meter = el('div', 'meter'), fill = el('i'); fill.style.width = 100 * n.passed / n.tests + '%'; meter.append(fill);
-        b.append(badge, el('h3', null, n.name), el('p', null, `${n.tests} test cases: POS, ATM, ECOM and network`), el('p', 'big', `${n.passed} of ${n.tests} passed`), meter);
+        b.append(badge, el('h3', null, n.name), el('p', null, `${n.tests} test cases: POS, ${n.network === 'RUPAY' ? 'contactless, ' : ''}ATM, ECOM and network`), el('p', 'big', `${n.passed} of ${n.tests} passed`), meter);
         if (n.failed) b.append(el('p', 'bad', `${n.failed} failed`));
         b.append(el('p', null, n.lastRun ? `Last run ${n.lastRun}${n.lastBy ? ' by ' + n.lastBy : ''}` : 'Not run yet'));
         b.onclick = () => { location.hash = n.network.toLowerCase(); };
