@@ -21,6 +21,7 @@ final class SimCases {
     enum Scenario {
         SINGLE, BALANCE, DUPLICATE, PIN_LOCK, DAILY_LIMIT, TAMPERED, REVERSAL, PARTIAL_REVERSAL, UNKNOWN_REVERSAL,
         ISSUER_DOWN, ISSUER_SLOW, BAD_CRYPTOGRAM, NO_CRYPTOGRAM, REPLAY,
+        UNKNOWN_VERSION, NO_SEQUENCE_NUMBER, LONG_ISSUER_DATA, MAGSTRIPE_TAP,
         COMPLETE, COMPLETE_TWICE, COMPLETE_UNKNOWN, ISSUER_DOWN_COMPLETE,
         VOID, VOID_TWICE, VOID_UNKNOWN, VOID_WRONG_CODE, VOID_NEXT_DAY, VOID_COMPLETED, ISSUER_DOWN_VOID, MANDATE,
         REVERSAL_NO_ANSWER, REVERSAL_TWICE, ISSUER_DOWN_REVERSAL,
@@ -62,6 +63,8 @@ final class SimCases {
     private final McCards.TestCard blocked;
     private final McCards.TestCard lost;
     private final McCards.TestCard expired;
+    /** Only Visa: its card numbers can have 19 digits. Null for the others. */
+    private final McCards.TestCard longNumber;
 
     private SimCases(Scheme scheme, long firstCardId, String bin) {
         this.scheme = scheme;
@@ -74,7 +77,13 @@ final class SimCases {
         blocked = card("Sim: blocked", 5, "BLOCKED", true, true, OPENING);
         lost = card("Sim: lost", 6, "LOST", true, true, OPENING);
         expired = new McCards.TestCard("Sim: expired", pan(7), "2401", "1234", "ACTIVE", true, true, OPENING);
-        cards = List.of(active, low, intlOff, ecomOff, blocked, lost, expired);
+        longNumber = scheme != Scheme.VISA ? null
+                : new McCards.TestCard("Sim: 19-digit number", withCheckDigit(bin + String.format("%012d", 8)), "2912", "1234", "ACTIVE", true, true, OPENING);
+        List<McCards.TestCard> own = new ArrayList<>(List.of(active, low, intlOff, ecomOff, blocked, lost, expired));
+        if (longNumber != null) {
+            own.add(longNumber);
+        }
+        cards = List.copyOf(own);
         all = build();
     }
 
@@ -262,10 +271,13 @@ final class SimCases {
     }
 
     private String pan(int number) {
-        String first15 = bin + String.format("%09d", number);
+        return withCheckDigit(bin + String.format("%09d", number));
+    }
+
+    private static String withCheckDigit(String digits) {
         for (int d = 0; d < 10; d++) {
-            if (McNetwork.luhnValid(first15 + d)) {
-                return first15 + d;
+            if (McNetwork.luhnValid(digits + d)) {
+                return digits + d;
             }
         }
         throw new IllegalStateException();
@@ -277,7 +289,7 @@ final class SimCases {
         return c;
     }
 
-    /** Taps with chip data in DE 55. Our own practice cases, built on public EMV tags; not NPCI's test plan. */
+    /** Taps with chip data in DE 55. Our own practice cases, built on public EMV tags; not any network's test plan. */
     private void contactless(List<Case> t) {
         By iss = By.ISSUER;
         add(t, "TAP-01", TAP, "Tap approved without a PIN", "INR 250.00. DE 55 carries the chip data with the card's cryptogram. The issuer checks it, approves, and answers the card with its own proof in tag 91.")
@@ -304,10 +316,25 @@ final class SimCases {
                 .use(lost).amount(250_00, "INR").expect(iss, "41");
         add(t, "TAP-12", TAP, "Foreign tap in USD", "USD 20.00 in New York is INR 1,680.00, plus 3.5% markup. The cryptogram covers the USD amount; the no-PIN limit is checked in INR.")
                 .amount(20_00, "USD").holds(1_738_80);
-        add(t, "TAP-13", TAP, "Tap reversed", "The terminal fails after the approval and sends a 0420. The hold is released and nothing goes to the outgoing file.")
+        add(t, "TAP-13", TAP, "Tap reversed", "The terminal fails after the approval and sends a " + reversalMti(scheme) + ". The hold is released and nothing goes to the outgoing file.")
                 .amount(400_00, "INR").scenario(Scenario.REVERSAL);
         add(t, "TAP-14", TAP, "Issuer down: stand-in approves", "The network approves INR 900.00 for the issuer. It cannot answer the card, so there is no DE 55 in the response.")
                 .amount(900_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN).holds(900_00);
+        if (scheme == Scheme.RUPAY) {
+            return;
+        }
+        add(t, "TAP-15", TAP, "Unknown cryptogram version", "The version inside tag 9F10 is one this issuer does not know, so it cannot check the cryptogram. It declines with 63 and sends no chip data back.")
+                .amount(250_00, "INR").expect(iss, "63").scenario(Scenario.UNKNOWN_VERSION);
+        add(t, "TAP-16", TAP, "Card without a sequence number", "Some cards have no sequence number, so DE 23 is not sent. That is valid: the issuer must still check the cryptogram and approve.")
+                .amount(250_00, "INR").scenario(Scenario.NO_SEQUENCE_NUMBER).holds(250_00);
+        add(t, "TAP-17", TAP, "Longest issuer data", "Tag 9F10 has 32 bytes, the most EMV allows. It must reach the issuer uncut, and the tap is approved.")
+                .amount(250_00, "INR").scenario(Scenario.LONG_ISSUER_DATA).holds(250_00);
+        add(t, "TAP-18", TAP, "Old magnetic stripe tap refused", "DE 22 is 911: the card gave stripe data over the air, with no chip data in DE 55. It is easy to copy, so the issuer declines with 57.")
+                .amount(250_00, "INR").expect(iss, "57").scenario(Scenario.MAGSTRIPE_TAP);
+        if (longNumber != null) {
+            add(t, "TAP-19", TAP, "Card number with 19 digits", "Most cards have 16 digits, but Visa allows 19. DE 2, DE 35 and the logs must carry the whole length, and the tap is approved.")
+                    .use(longNumber).amount(250_00, "INR").holds(250_00);
+        }
     }
 
     private void preAuth(List<Case> t) {
@@ -610,10 +637,7 @@ final class SimCases {
         add(t, "NET-10", NET, "Echo while the issuer is down", "The issuer is stopped, yet the echo is still answered 00. An echo proves only the line to the network, not that the issuer is available.")
                 .expect(net, "00").network(List.of(on), echo).scenario(Scenario.ISSUER_DOWN);
 
-        if (scheme == Scheme.RUPAY) {
-            contactless(t);
-        }
-
+        contactless(t);
         preAuth(t);
         voids(t);
         cardNotPresent(t, code);

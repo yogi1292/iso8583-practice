@@ -183,6 +183,10 @@ final class DbIssuer implements Issuer {
             return d.with("57", channel + " use is turned off for this card");
         }
 
+        if (Emv.isMagstripeTap(req)) {
+            return d.with("57", "magnetic stripe data from a contactless card is not accepted: it has no cryptogram and is easy to copy");
+        }
+
         Decision security = channel == Channel.ECOM ? checkEcom(req, d, card) : checkPin(req, d, card, channel);
         if (security != null) {
             return security;
@@ -258,6 +262,11 @@ final class DbIssuer implements Issuer {
         String missing = Emv.missing(tags);
         if (missing != null) {
             return d.with("30", "format error: tag " + missing + " is missing from DE 55");
+        }
+        Scheme scheme = Scheme.fromPan(req.getString(2));
+        String version = Emv.version(scheme, tags);
+        if (!Emv.knows(scheme, version)) {
+            return d.with("63", "cryptogram version " + version + " in tag 9F10 is not known, so the cryptogram cannot be checked");
         }
         if (!Emv.cryptogram(req, tags).equals(tags.get(Emv.CRYPTOGRAM))) {
             return d.with("63", "the chip cryptogram is not valid for this card and transaction");

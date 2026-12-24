@@ -551,7 +551,7 @@ pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color:
         const b = el('button', 'dash');
         const badge = el('span', 'badge', LOOK[n.network][0]); badge.style.background = LOOK[n.network][1]; badge.setAttribute('aria-hidden', 'true');
         const meter = el('div', 'meter'), fill = el('i'); fill.style.width = 100 * n.passed / n.tests + '%'; meter.append(fill);
-        b.append(badge, el('h3', null, n.name), el('p', null, `${n.tests} test cases: POS, ${n.network === 'RUPAY' ? 'contactless, ' : ''}ATM, ECOM and network`), el('p', 'big', `${n.passed} of ${n.tests} passed`), meter);
+        b.append(badge, el('h3', null, n.name), el('p', null, `${n.tests} test cases: POS, contactless, ATM, ECOM and network`), el('p', 'big', `${n.passed} of ${n.tests} passed`), meter);
         if (n.failed) b.append(el('p', 'bad', `${n.failed} failed`));
         b.append(el('p', null, n.lastRun ? `Last run ${n.lastRun}${n.lastBy ? ' by ' + n.lastBy : ''}` : 'Not run yet'));
         b.onclick = () => { location.hash = n.network.toLowerCase(); };

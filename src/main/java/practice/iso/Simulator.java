@@ -385,6 +385,16 @@ final class Simulator implements AutoCloseable {
                 Emv.replace(m, Emv.CRYPTOGRAM, c.scenario == Scenario.NO_CRYPTOGRAM ? null : "0123456789ABCDEF");
                 yield m;
             }
+            case UNKNOWN_VERSION, NO_SEQUENCE_NUMBER, LONG_ISSUER_DATA -> {
+                ISOMsg m = request(c, in, from, in.amount());
+                switch (c.scenario) {
+                    case UNKNOWN_VERSION -> Emv.unknownVersion(m);
+                    case NO_SEQUENCE_NUMBER -> Emv.withoutSequenceNumber(m);
+                    default -> Emv.longIssuerData(m);
+                }
+                yield m;
+            }
+            case MAGSTRIPE_TAP -> from.magstripeTap(in.pan(), in.expiry(), in.amount(), Iso.currency(in.currency()));
             case REPLAY -> {
                 ISOMsg original = request(c, in, from, in.amount());
                 before.add(original);

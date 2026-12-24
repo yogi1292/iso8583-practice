@@ -34,11 +34,11 @@ The first time, the page asks you to create the **super admin** login. There is 
 2. Choose where the transaction happens, then a test case on the left: **POS**, **ATM**, **ECOM** or **Network**. Inside each one, click a heading such as **Refund** or **Reversal** to open its tests. You see its description, the data elements to be sent and what is expected back.
 3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
 4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
-5. **Run all** runs every test case in the open tab, and **Run** next to a heading runs only that group. There are 115 for Visa and Mastercard and 129 for RuPay.
+5. **Run all** runs every test case in the open tab, and **Run** next to a heading runs only that group. There are 134 for Visa, 133 for Mastercard and 129 for RuPay.
 
 | | Groups |
 |---|---|
-| POS | Purchase, Tap (RuPay contactless chip), Pre-auth, Void, Refund, Reversal, DCC |
+| POS | Purchase, Tap (contactless chip), Pre-auth, Void, Refund, Reversal, DCC |
 | ATM | Withdrawal and balance, Reversal, DCC |
 | ECOM | 3-D Secure purchase, Phone order and subscription, Refund, Reversal |
 | Network | Sign-on, sign-off and echo |
@@ -74,7 +74,9 @@ New users get a temporary password and must change it the first time. Five wrong
 | Subscription payment | 0100 | DE 22 = 102, no security code. Needs an earlier 3-D Secure payment to that merchant |
 | DCC | 0100 / 0200 | DE 4 in INR, DE 49 = 356, foreign DE 19, DCC details in DE 48 |
 
-RuPay also has 14 contactless tests. A tap sends DE 23, 35 and chip data in DE 55. The issuer checks the cryptogram and the chip counter, and answers the card in tag 91. The tags are the public EMV ones, but the cryptograms are practice values. These tests are our own, not NPCI's test plan.
+All three networks have contactless tests: 19 for Visa, 18 for Mastercard and 14 for RuPay. A tap sends DE 23, 35 and chip data in DE 55. The issuer checks the cryptogram and the chip counter, and answers the card in tag 91. The tags are the public EMV ones, but the cryptograms are practice values. These tests are our own, not any network's test plan.
+
+The extra Visa and Mastercard ones cover an unknown cryptogram version (63), a card without a sequence number, the longest issuer data (tag 9F10), an old magnetic stripe tap (DE 22 = 911, declined with 57) and, on Visa only, a 19-digit card number. They test the host. The card and reader conversation before the message is not simulated.
 
 These are simplified practice layouts, and the RuPay one mirrors Mastercard. Check each network's own specification before relying on them.
 
@@ -141,7 +143,7 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 429 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 469 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database

@@ -37,7 +37,23 @@ public final class McSetup {
             db.runScript("/db/V4__contactless_chip.sql");
             changed = true;
         }
+        if (addMissingCards(db, Scheme.VISA)) {
+            changed = true;
+        }
         return changed;
+    }
+
+    /** Test cards that joined a network's list after the database was made. */
+    private static boolean addMissingCards(Db db, Scheme scheme) throws SQLException {
+        SimCases cases = SimCases.of(scheme);
+        boolean added = false;
+        for (int i = 0; i < cases.cards.size(); i++) {
+            if (db.first("SELECT card_id FROM card WHERE pan = ?", cases.cards.get(i).pan()) == null) {
+                McCards.load(db, cases.cards.subList(i, i + 1), cases.firstCardId + i);
+                added = true;
+            }
+        }
+        return added;
     }
 
     private static void loadCards(Db db, Scheme scheme) throws SQLException {

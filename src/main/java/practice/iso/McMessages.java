@@ -54,6 +54,12 @@ final class McMessages {
         return m;
     }
 
+    ISOMsg magstripeTap(String pan, String expiry, long amount, Iso.Currency ccy) throws ISOException {
+        ISOMsg m = pos(pan, expiry, amount, ccy, null);
+        Emv.magstripeTap(m);
+        return m;
+    }
+
     /** The card's transaction counter (ATC): the next tap uses the number after this one. */
     void lastCounter(int value) {
         counter = value;

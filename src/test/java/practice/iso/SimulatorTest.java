@@ -152,8 +152,54 @@ class SimulatorTest {
         assertTrue(log.contains("9F26  Application cryptogram (ARQC)"), log);
         assertTrue(log.contains("91    Issuer authentication (ARPC + code)"), log);
         assertFalse(log.contains(c.pan), "full card number in the log");
-        assertEquals(14, SimCases.of(Scheme.RUPAY).all.stream().filter(t -> t.channel == Channel.TAP).count());
-        assertEquals(0, MC.all.stream().filter(t -> t.channel == Channel.TAP).count());
+        assertEquals(List.of(19L, 18L, 14L), Stream.of(Scheme.VISA, Scheme.MASTERCARD, Scheme.RUPAY)
+                .map(s -> SimCases.of(s).all.stream().filter(t -> t.channel == Channel.TAP).count()).toList());
+    }
+
+    @Test
+    @DisplayName("Contactless: each network's tap names its own application, and a 19-digit number is masked in full")
+    void chipDataPerNetwork() throws Exception {
+        for (Map.Entry<Scheme, String> e : Map.of(Scheme.VISA, "A0000000031010", Scheme.MASTERCARD, "A0000000041010", Scheme.RUPAY, "A0000005241010").entrySet()) {
+            org.jpos.iso.ISOMsg m = new McMessages().tap(SimCases.of(e.getKey()).cards.get(0).pan(), "2912", 250_00, null, null);
+            assertEquals(e.getValue(), Emv.decode(m.getString(55)).get("84"));
+        }
+        SimCases.Case c = SimCases.of(Scheme.VISA).byId("TAP-19");
+        assertEquals(19, c.pan.length());
+        String log = (String) SIMULATORS.get(Scheme.VISA).run(c, inputs(c), "00", "test").get("log");
+        assertFalse(log.contains(c.pan), "full card number in the log");
+        assertTrue(log.contains(Iso.maskPan(c.pan)), log);
+    }
+
+    @Test
+    @DisplayName("Contactless: a card's missing sequence number is fine, but one lost on the way breaks the cryptogram")
+    void sequenceNumberLost() throws Exception {
+        org.jpos.iso.ISOMsg m = new McMessages().tap(MC.cards.get(0).pan(), "2912", 250_00, null, null);
+        Map<String, String> tags = Emv.decode(m.getString(55));
+        assertEquals(tags.get(Emv.CRYPTOGRAM), Emv.cryptogram(m, tags));
+        m.unset(23);
+        assertFalse(tags.get(Emv.CRYPTOGRAM).equals(Emv.cryptogram(m, tags)));
+        Emv.withoutSequenceNumber(m);
+        tags = Emv.decode(m.getString(55));
+        assertEquals(tags.get(Emv.CRYPTOGRAM), Emv.cryptogram(m, tags));
+    }
+
+    @Test
+    @DisplayName("A database made before the 19-digit card gets it, once, and keeps its data")
+    void newCardIsAdded() throws Exception {
+        try (Db old = Db.open("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=Oracle", "sa", "")) {
+            McSetup.create(old);
+            long id = SimCases.of(Scheme.VISA).firstCardId + 7;
+            old.update("DELETE FROM card_limit WHERE card_id = ?", id);
+            old.update("DELETE FROM card WHERE card_id = ?", id);
+            old.update("DELETE FROM account WHERE account_id = ?", id);
+            old.update("DELETE FROM customer WHERE customer_id = ?", id);
+            old.update("UPDATE account SET ledger_balance = 777 WHERE account_id = 1");
+            old.commit();
+            assertTrue(McSetup.update(old));
+            assertEquals(SimCases.of(Scheme.VISA).byId("TAP-19").pan, old.first("SELECT pan FROM card WHERE card_id = ?", id).str("pan"));
+            assertEquals(777_00, old.first("SELECT ledger_balance FROM account WHERE account_id = 1").minor("ledger_balance"));
+            assertFalse(McSetup.update(old), "a second update has nothing to do");
+        }
     }
 
     @Test
@@ -190,7 +236,7 @@ class SimulatorTest {
             assertTrue(McSetup.update(old));
             assertFalse(McSetup.update(old), "a second update has nothing to do");
             assertEquals(777_00, old.first("SELECT ledger_balance FROM account WHERE account_id = 1").minor("ledger_balance"));
-            assertEquals(McCards.ALL.size() + 3 * MC.cards.size(), old.first("SELECT COUNT(*) AS n FROM card").num("n"));
+            assertEquals(McCards.ALL.size() + 3 * MC.cards.size() + 1, old.first("SELECT COUNT(*) AS n FROM card").num("n"));
             old.dropTables();
             assertFalse(old.hasTable("card_chip"));
             assertFalse(old.hasTable("card"), "reset must drop everything");
