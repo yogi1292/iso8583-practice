@@ -75,7 +75,7 @@ final class FieldRules {
             }
         }
         for (int f : fields) {
-            boolean varies = preview && SET_WHEN_SENT.contains(f);
+            boolean varies = preview && sent.hasField(f) && (SET_WHEN_SENT.contains(f) || f == 38);
             String sentText = !sent.hasField(f) ? null : varies ? "set when sent" : show(sent, f);
             Rule rule = rules.get(f);
             if (preview && f == 55 && rule.kind() == Kind.EQUALS) {
@@ -107,13 +107,16 @@ final class FieldRules {
             return r;
         }
 
-        boolean reversal = sent.getMTI().startsWith("04");
-        boolean approved = code.equals("00") && !reversal;
-        r.put(38, approved ? new Rule(Kind.PATTERN, "\\d{6}", "6 digits", "an approval carries an authorization code")
+        boolean followUp = McMessages.isFollowUp(sent);
+        boolean reversal = sent.getMTI().startsWith("04") || followUp;
+        boolean refund = McMessages.isRefund(sent);
+        boolean approved = code.equals("00") && !reversal && !refund;
+        r.put(38, followUp || refund ? new Rule(Kind.EQUALS, sent.getString(38), sent.getString(38), "the original's authorization code, sent back unchanged")
+                : approved ? new Rule(Kind.PATTERN, "\\d{6}", "6 digits", "an approval carries an authorization code")
                 : absent(reversal ? "a reversal has no authorization code" : "a decline has no authorization code"));
         r.put(54, approved && by == SimCases.By.ISSUER
                 ? new Rule(Kind.PATTERN, "0001356[CD]\\d{12}0002356[CD]\\d{12}", "ledger and available balance", "the issuer returns balances when it approves")
-                : absent(approved ? "the network does not know the balances" : "balances come only with an issuer approval"));
+                : absent(refund ? "a refund moves no money until clearing" : approved ? "the network does not know the balances" : "balances come only with an issuer approval"));
         boolean passedOn = by != SimCases.By.NETWORK;
         r.put(15, passedOn ? equal(LocalDate.now().format(DateTimeFormatter.ofPattern("MMdd")), "added by the network")
                 : absent("the network declined before routing"));

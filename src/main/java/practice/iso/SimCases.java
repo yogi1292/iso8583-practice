@@ -1,12 +1,16 @@
 package practice.iso;
 
 import static practice.iso.Channel.ATM;
+import static practice.iso.Channel.CNP;
+import static practice.iso.Channel.DCC;
 import static practice.iso.Channel.ECOM;
 import static practice.iso.Channel.NET;
 import static practice.iso.Channel.POS;
+import static practice.iso.Channel.PRE;
 import static practice.iso.Channel.TAP;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 
@@ -16,7 +20,27 @@ final class SimCases {
     /** What happens around the message under test. */
     enum Scenario {
         SINGLE, BALANCE, DUPLICATE, PIN_LOCK, DAILY_LIMIT, TAMPERED, REVERSAL, PARTIAL_REVERSAL, UNKNOWN_REVERSAL,
-        ISSUER_DOWN, ISSUER_SLOW, BAD_CRYPTOGRAM, NO_CRYPTOGRAM, REPLAY
+        ISSUER_DOWN, ISSUER_SLOW, BAD_CRYPTOGRAM, NO_CRYPTOGRAM, REPLAY,
+        COMPLETE, COMPLETE_TWICE, COMPLETE_UNKNOWN, ISSUER_DOWN_COMPLETE,
+        VOID, VOID_TWICE, VOID_UNKNOWN, VOID_WRONG_CODE, VOID_NEXT_DAY, VOID_COMPLETED, ISSUER_DOWN_VOID, MANDATE,
+        REVERSAL_NO_ANSWER, REVERSAL_TWICE, ISSUER_DOWN_REVERSAL,
+        REFUND, REFUND_PARTS, REFUND_TWICE, REFUND_UNKNOWN, REFUND_OTHER_CARD, REFUND_BLOCKED, REFUND_CANCELLED, REFUND_REVERSED, ISSUER_DOWN_REFUND;
+
+        /** The purchase is given yesterday's business date before the next message. */
+        final boolean nextDay = name().equals("VOID_NEXT_DAY") || (name().contains("REFUND") && !name().equals("REFUND_REVERSED"));
+    }
+
+    /** The headings under each device on the web page, in the order they are shown. */
+    enum Section {
+        PURCHASE("Purchase"), TAP("Tap"), WITHDRAWAL("Withdrawal and balance"), SECURE("3-D Secure purchase"),
+        NO_3DS("Phone order and subscription"), PRE_AUTH("Pre-auth"), VOID("Void"), REFUND("Refund"), REVERSAL("Reversal"), DCC("DCC"),
+        SESSION("Sign-on, sign-off and echo"), OWN("Your own transaction");
+
+        final String label;
+
+        Section(String label) {
+            this.label = label;
+        }
     }
 
     /** Who should answer. It decides which data elements come back. */
@@ -66,6 +90,10 @@ final class SimCases {
         return all.stream().filter(c -> c.id.equals(id)).findFirst().orElse(null);
     }
 
+    McCards.TestCard lowBalanceCard() {
+        return low;
+    }
+
     McCards.TestCard blockedCard() {
         return blocked;
     }
@@ -106,7 +134,13 @@ final class SimCases {
         Long ledger;
         Long hold;
         int outgoing;
+        /** Refunds: how much the outgoing file gives back, in the transaction currency. */
+        long credit;
         boolean custom;
+        /** CNP: a later payment with the stored card. DCC: at an ATM, or the customer chose the local currency. */
+        boolean recurring;
+        boolean cash;
+        boolean localCurrency;
         /** For network management tests: the 0800 messages sent first, then the DE 70 under test (null = a purchase, "" = DE 70 left out). */
         List<String> firstSend = List.of();
         String networkCode;
@@ -119,11 +153,37 @@ final class SimCases {
             use(active);
         }
 
+        /** Where the transaction happens: POS, ATM, ECOM, or NET for messages without one. */
+        Channel device() {
+            return switch (channel) {
+                case TAP, PRE, VOID -> POS;
+                case DCC -> cash ? ATM : POS;
+                case CNP -> ECOM;
+                default -> channel;
+            };
+        }
+
+        Section section() {
+            if (custom) {
+                return Section.OWN;
+            }
+            return switch (channel) {
+                case TAP -> Section.TAP;
+                case PRE -> Section.PRE_AUTH;
+                case VOID -> Section.VOID;
+                case DCC -> Section.DCC;
+                case CNP -> Section.NO_3DS;
+                case NET -> Section.SESSION;
+                default -> scenario.name().contains("REFUND") ? Section.REFUND : scenario.name().contains("REVERSAL") ? Section.REVERSAL
+                        : channel == ATM ? Section.WITHDRAWAL : channel == ECOM ? Section.SECURE : Section.PURCHASE;
+            };
+        }
+
         Case use(McCards.TestCard c) {
             card = c;
             pan = c.pan();
             expiry = c.expiry();
-            cvc2 = channel == ECOM ? c.cvc2() : "";
+            cvc2 = channel == ECOM || channel == CNP ? c.cvc2() : "";
             pin = channel == ATM ? c.pin() : "";
             ledger = c.balance();
             hold = 0L;
@@ -167,6 +227,27 @@ final class SimCases {
         Case holds(long minor) {
             hold = minor;
             outgoing = 1;
+            return this;
+        }
+
+        /** Money is blocked, but there is nothing to present yet. */
+        Case blocks(long minor) {
+            hold = minor;
+            return this;
+        }
+
+        /** The amount in the message under test, when it differs from the original's. */
+        Case then(Scenario s, long minor) {
+            scenario = s;
+            keep = minor;
+            return this;
+        }
+
+        /** The purchase's hold stays until clearing; "records" refunds worth "minor" go to today's outgoing file. */
+        Case refunds(long held, int records, long minor) {
+            hold = held;
+            outgoing = records;
+            credit = minor;
             return this;
         }
 
@@ -227,6 +308,159 @@ final class SimCases {
                 .amount(400_00, "INR").scenario(Scenario.REVERSAL);
         add(t, "TAP-14", TAP, "Issuer down: stand-in approves", "The network approves INR 900.00 for the issuer. It cannot answer the card, so there is no DE 55 in the response.")
                 .amount(900_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN).holds(900_00);
+    }
+
+    private void preAuth(List<Case> t) {
+        By iss = By.ISSUER;
+        By net = By.NETWORK;
+        add(t, "PRE-01", PRE, "Hotel pre-authorization approved", "At check-in the hotel blocks INR 5,000.00 with DE 25 = 06. The money is on hold, but nothing goes to the outgoing file until the hotel completes it.")
+                .pin("1234").amount(5_000_00, "INR").blocks(5_000_00);
+        add(t, "PRE-02", PRE, "Completed for the full amount", "At check-out the hotel sends a 0220 with DE 90 and the authorization code. The hold stays at INR 5,000.00 and one record is ready to present.")
+                .pin("1234").amount(5_000_00, "INR").then(Scenario.COMPLETE, 5_000_00).holds(5_000_00);
+        add(t, "PRE-03", PRE, "Completed for less", "INR 5,000.00 was blocked, but the final bill is INR 3,500.00. The issuer releases INR 1,500.00 and only INR 3,500.00 is presented.")
+                .pin("1234").amount(5_000_00, "INR").then(Scenario.COMPLETE, 3_500_00).holds(3_500_00);
+        add(t, "PRE-04", PRE, "Completed for more", "The bill is INR 6,000.00 but only INR 5,000.00 was approved. The network declines with 13, and the original hold stays.")
+                .pin("1234").amount(5_000_00, "INR").expect(net, "13").then(Scenario.COMPLETE, 6_000_00).blocks(5_000_00);
+        add(t, "PRE-05", PRE, "Completion without a pre-authorization", "DE 90 points at a message that was never sent. The network declines with 25.")
+                .pin("1234").amount(5_000_00, "INR").expect(net, "25").then(Scenario.COMPLETE_UNKNOWN, 5_000_00);
+        add(t, "PRE-06", PRE, "Completed twice", "The first completion for INR 3,500.00 is accepted. The second gets 25, so the guest is not charged twice.")
+                .pin("1234").amount(5_000_00, "INR").expect(net, "25").then(Scenario.COMPLETE_TWICE, 3_500_00).holds(3_500_00);
+        add(t, "PRE-07", PRE, "Booking cancelled", "The guest cancels, so the hotel reverses the pre-authorization (" + reversalMti(scheme) + "). The whole hold is released.")
+                .pin("1234").amount(5_000_00, "INR").scenario(Scenario.REVERSAL);
+        add(t, "PRE-08", PRE, "Insufficient funds", "INR 501.00 on a card with INR 500.00. A pre-authorization needs the money to be there, so the issuer declines with 51.")
+                .use(low).pin("1234").amount(501_00, "INR").expect(iss, "51");
+        add(t, "PRE-09", PRE, "Wrong PIN", "The issuer declines with 55 and nothing is blocked.")
+                .pin("9999").amount(5_000_00, "INR").expect(iss, "55");
+        add(t, "PRE-10", PRE, "Foreign hotel in USD, completed for less", "USD 200.00 blocks INR 17,388.00 with the 3.5% markup. The final bill of USD 150.00 brings the hold, markup included, down to INR 13,041.00.")
+                .pin("1234").amount(200_00, "USD").then(Scenario.COMPLETE, 150_00).holds(13_041_00);
+        add(t, "PRE-11", PRE, "Issuer down at completion", "The issuer approves the pre-authorization and is then stopped. The network accepts the completion and delivers it when the issuer is back.")
+                .pin("1234").amount(5_000_00, "INR").expect(By.STAND_IN, "00").then(Scenario.ISSUER_DOWN_COMPLETE, 3_500_00).holds(3_500_00);
+    }
+
+    /** Goods returned after the sale went to clearing. ATM has none: cash problems are reversals or disputes. */
+    private void refunds(List<Case> t) {
+        By net = By.NETWORK;
+        add(t, "REF-01", POS, "Goods returned, full refund", "INR 1,000.00 was bought yesterday. Today the customer brings the goods back. The refund is a new 0100 with processing code 200000, and one credit record goes to the outgoing file.")
+                .amount(1_000_00, "INR").scenario(Scenario.REFUND).refunds(1_000_00, 1, 1_000_00);
+        add(t, "REF-02", POS, "Partial refund", "One item is returned: INR 400.00 of an INR 1,000.00 purchase. The credit is for INR 400.00 only.")
+                .amount(1_000_00, "INR").then(Scenario.REFUND, 400_00).refunds(1_000_00, 1, 400_00);
+        add(t, "REF-03", POS, "Refunded in two parts", "INR 600.00 is refunded first, then the remaining INR 400.00. Both are approved because together they equal the purchase.")
+                .amount(1_000_00, "INR").then(Scenario.REFUND_PARTS, 400_00).refunds(1_000_00, 2, 1_000_00);
+        add(t, "REF-04", POS, "Refund for more than the purchase", "The merchant tries to refund INR 1,000.01 of an INR 1,000.00 purchase. One paisa over, so the network declines with 13.")
+                .amount(1_000_00, "INR").expect(net, "13").then(Scenario.REFUND, 1_000_01).refunds(1_000_00, 0, 0);
+        add(t, "REF-05", POS, "Refunded twice", "The first full refund is approved. Nothing is left for the second, so it gets 13 and the customer is credited only once.")
+                .amount(1_000_00, "INR").expect(net, "13").scenario(Scenario.REFUND_TWICE).refunds(1_000_00, 1, 1_000_00);
+        add(t, "REF-06", POS, "Refund without a purchase", "DE 90 points at a purchase that was never sent. The network declines with 25.")
+                .amount(1_000_00, "INR").expect(net, "25").scenario(Scenario.REFUND_UNKNOWN);
+        add(t, "REF-07", POS, "Refund to a different card", "The purchase was made with one card and the refund names another, a common fraud pattern. The network declines with 25.")
+                .amount(1_000_00, "INR").expect(net, "25").scenario(Scenario.REFUND_OTHER_CARD).refunds(1_000_00, 0, 0);
+        add(t, "REF-08", POS, "Foreign purchase refunded", "USD 100.00 was bought in New York. The refund is converted at the refund day's rate, so DE 6 is INR 8,400.00. This issuer keeps its 3.5% markup.")
+                .pin("1234").amount(100_00, "USD").scenario(Scenario.REFUND).refunds(8_694_00, 1, 100_00);
+        add(t, "REF-09", POS, "Card blocked since the purchase", "The customer blocked the card after buying. A purchase would get 62, but money coming back is accepted.")
+                .amount(1_000_00, "INR").scenario(Scenario.REFUND_BLOCKED).refunds(1_000_00, 1, 1_000_00);
+        add(t, "REF-10", POS, "Refund cancelled", "The cashier refunds the wrong sale and reverses the refund at once (" + reversalMti(scheme) + "). The purchase stands and no credit goes out.")
+                .amount(1_000_00, "INR").scenario(Scenario.REFUND_CANCELLED).refunds(1_000_00, 0, 0);
+        add(t, "REF-11", POS, "Issuer down at the refund", "The issuer is stopped after the purchase. The network accepts the refund and delivers it when the issuer is back.")
+                .amount(1_000_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN_REFUND).refunds(1_000_00, 1, 1_000_00);
+        add(t, "REF-12", ECOM, "Online order returned", "An INR 1,200.00 online purchase is refunded in full. The customer is not there, so the refund has no security code and no 3-D Secure.")
+                .amount(1_200_00, "INR").scenario(Scenario.REFUND).refunds(1_200_00, 1, 1_200_00);
+        add(t, "REF-13", ECOM, "One item of an online order returned", "INR 450.00 of an INR 1,200.00 order is refunded.")
+                .amount(1_200_00, "INR").then(Scenario.REFUND, 450_00).refunds(1_200_00, 1, 450_00);
+        add(t, "REF-14", ECOM, "Refund after a cancellation", "The order was already cancelled with a reversal, so there is nothing to refund. The network declines with 25.")
+                .amount(1_200_00, "INR").expect(net, "25").scenario(Scenario.REFUND_REVERSED);
+    }
+
+    private void reversals(List<Case> t) {
+        String mti = reversalMti(scheme);
+        add(t, "REV-01", POS, "No answer: the terminal reverses", "The purchase is approved, but the answer never reaches the terminal. It cannot know the result, so it sends a reversal (" + mti + ") with DE 39 = 68. The hold is released.")
+                .amount(1_000_00, "INR").scenario(Scenario.REVERSAL_NO_ANSWER);
+        add(t, "REV-02", POS, "Reversal sent twice", "The terminal repeats the reversal in case the first was lost. Both get 00, but the money is given back only once.")
+                .amount(1_000_00, "INR").scenario(Scenario.REVERSAL_TWICE);
+        add(t, "REV-03", POS, "Partial reversal for more than the purchase", "DE 95 says INR 1,500.00 should stay charged, but only INR 1,000.00 was approved. The network declines with 13 and the hold stays.")
+                .amount(1_000_00, "INR").expect(By.NETWORK, "13").then(Scenario.PARTIAL_REVERSAL, 1_500_00).holds(1_000_00);
+        add(t, "REV-04", POS, "Issuer down at the reversal", "The purchase is approved and then the issuer is stopped. The network accepts the reversal and delivers it when the issuer is back.")
+                .amount(1_000_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN_REVERSAL);
+        add(t, "REV-05", ATM, "Only part of the cash dispensed", "INR 5,000.00 is approved, but the machine pays out INR 3,000.00. DE 95 says INR 3,000.00 stays charged, and INR 2,000.00 goes back to the ledger.")
+                .amount(5_000_00, "INR").then(Scenario.PARTIAL_REVERSAL, 3_000_00).debits(3_000_00);
+        add(t, "REV-06", ATM, "No answer: the ATM reverses", "The withdrawal is approved, but the answer never reaches the ATM. It pays out nothing and sends a reversal with DE 39 = 68. The full amount goes back to the ledger.")
+                .amount(2_000_00, "INR").scenario(Scenario.REVERSAL_NO_ANSWER);
+        add(t, "REV-07", ECOM, "One item out of stock", "An INR 3,000.00 order is approved, but the shop can send only INR 2,000.00 of it. A partial reversal before clearing releases INR 1,000.00.")
+                .amount(3_000_00, "INR").then(Scenario.PARTIAL_REVERSAL, 2_000_00).holds(2_000_00);
+    }
+
+    private void voids(List<Case> t) {
+        By net = By.NETWORK;
+        add(t, "VOID-01", Channel.VOID, "Purchase voided the same day", "The cashier cancels an INR 1,500.00 sale with processing code 020000, DE 90 and the authorization code. The hold is released and nothing is presented.")
+                .pin("1234").amount(1_500_00, "INR").scenario(Scenario.VOID);
+        add(t, "VOID-02", Channel.VOID, "Foreign purchase voided", "A USD 100.00 purchase blocked INR 8,694.00. The void releases all of it, including the 3.5% markup.")
+                .pin("1234").amount(100_00, "USD").scenario(Scenario.VOID);
+        add(t, "VOID-03", Channel.VOID, "Void without an original", "DE 90 points at a purchase that was never sent. The network declines with 25.")
+                .amount(100_00, "INR").expect(net, "25").scenario(Scenario.VOID_UNKNOWN);
+        add(t, "VOID-04", Channel.VOID, "Voided twice", "The first void is accepted. The second gets 25, so the money is given back only once.")
+                .amount(1_000_00, "INR").expect(net, "25").scenario(Scenario.VOID_TWICE);
+        add(t, "VOID-05", Channel.VOID, "Void for part of the amount", "A void is all or nothing. INR 400.00 of an INR 1,000.00 sale gets 13, and the sale stands. A partial reversal is the right message for that.")
+                .amount(1_000_00, "INR").expect(net, "13").then(Scenario.VOID, 400_00).holds(1_000_00);
+        add(t, "VOID-06", Channel.VOID, "Wrong authorization code", "DE 38 is not the code of the original, so the network declines with 25 and the sale stands.")
+                .amount(1_000_00, "INR").expect(net, "25").scenario(Scenario.VOID_WRONG_CODE).holds(1_000_00);
+        add(t, "VOID-07", Channel.VOID, "Void after the business day closed", "The sale belongs to yesterday, so it may already have gone to clearing. The network declines with 12; the merchant has to make a refund.")
+                .amount(1_000_00, "INR").expect(net, "12").scenario(Scenario.VOID_NEXT_DAY).blocks(1_000_00);
+        add(t, "VOID-08", Channel.VOID, "Completed pre-authorization voided", "INR 5,000.00 was pre-authorized and completed for INR 3,500.00. A void for INR 3,500.00 releases the rest.")
+                .pin("1234").amount(5_000_00, "INR").then(Scenario.VOID_COMPLETED, 3_500_00);
+        add(t, "VOID-09", Channel.VOID, "Issuer down at the void", "The purchase is approved and then the issuer is stopped. The network accepts the void and delivers it when the issuer is back.")
+                .amount(1_000_00, "INR").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN_VOID);
+    }
+
+    /** Mail and phone orders, and later payments with a stored card. Browser purchases with 3-D Secure are the ECOM cases. */
+    private void cardNotPresent(List<Case> t, String code) {
+        By iss = By.ISSUER;
+        add(t, "CNP-01", CNP, "Phone order abroad approved", "The customer reads the card details to a travel desk in London: GBP 40.00, INR 4,328.00 plus 3.5% markup. DE 22 = 012, DE 25 = 08, and there is no 3-D Secure.")
+                .amount(40_00, "GBP").cvc2Result("M").holds(4_328_00 + 151_48);
+        add(t, "CNP-02", CNP, "Phone order in India", "Payments in India need a second factor, which a phone order cannot give. The " + code + " is right, but the issuer declines with 05.")
+                .amount(500_00, "INR").expect(iss, "05").cvc2Result("M");
+        add(t, "CNP-03", CNP, "Phone order with a wrong " + code, "The issuer declines with " + (scheme == Scheme.VISA ? "N7" : "05") + " and returns N as the " + code + " result.")
+                .amount(40_00, "GBP").expect(iss, scheme == Scheme.VISA ? "N7" : "05").cvc2Result("N").cvc2 = active.cvc2().equals("000") ? "001" : "000";
+        add(t, "CNP-04", CNP, "Phone order without the " + code, "The " + code + " is the only proof in a phone order, so without it the issuer answers 30, format error.")
+                .amount(40_00, "GBP").expect(iss, "30").cvc2 = "";
+        add(t, "CNP-05", CNP, "Phone order, international use off", "The merchant is in London and the card has international use off. The issuer declines with 57.")
+                .use(intlOff).amount(40_00, "GBP").expect(iss, "57").cvc2Result("M");
+        add(t, "CNP-06", CNP, "Phone order, online use off", "The ECOM switch covers every payment without the card, so the issuer declines with 57 before it looks at the " + code + ".")
+                .use(ecomOff).amount(40_00, "GBP").expect(iss, "57");
+        add(t, "CNP-07", CNP, "Issuer down: phone order declined", "The network never stands in for a payment without 3-D Secure, so it declines with 05.")
+                .amount(10_00, "GBP").expect(By.STAND_IN, "05").scenario(Scenario.ISSUER_DOWN);
+        Case first = add(t, "CNP-08", CNP, "Subscription payment approved", "The customer starts a subscription with 3-D Secure (INR 499.00). The next INR 499.00 uses the stored card: DE 22 = 102, no " + code + ", no 3-D Secure. Both are approved.")
+                .amount(499_00, "INR").scenario(Scenario.MANDATE).holds(998_00);
+        first.outgoing = 2;
+        Case noMandate = add(t, "CNP-09", CNP, "Subscription without a first payment", "The merchant charges a stored card, but the customer never approved a first payment there. The issuer declines with 05.")
+                .amount(499_00, "INR").expect(iss, "05");
+        Case overLimit = add(t, "CNP-10", CNP, "Subscription over the limit", "The first INR 499.00 is approved. The next charge is INR 15,000.01, one paisa over the limit, so the issuer declines with 61.")
+                .amount(15_000_01, "INR").expect(iss, "61").scenario(Scenario.MANDATE).holds(499_00);
+        for (Case c : List.of(first, noMandate, overLimit)) {
+            c.recurring = true;
+            c.cvc2 = "";
+        }
+    }
+
+    /** The customer abroad pays in INR, at the merchant's rate: 4% above the network's. The issuer adds a 1% cross-border fee. */
+    private void dcc(List<Case> t) {
+        By iss = By.ISSUER;
+        add(t, "DCC-01", DCC, "Customer chooses INR", "USD 100.00 in New York, and the customer picks INR on the terminal. At the DCC rate of 87.3600, DE 4 is INR 8,736.00 and DE 49 is 356, so the network converts nothing. The issuer adds a 1% cross-border fee.")
+                .pin("1234").amount(100_00, "USD").holds(8_736_00 + 87_36);
+        Case local = add(t, "DCC-02", DCC, "Customer chooses USD", "The same USD 100.00, but the customer declines DCC. The network converts at 84.0000 and the issuer adds 3.5%. The total is INR 8,694.00, which is INR 129.36 less than DCC-01.")
+                .pin("1234").amount(100_00, "USD").holds(8_694_00);
+        local.localCurrency = true;
+        Case atm = add(t, "DCC-03", DCC, "ATM withdrawal in INR", "AED 200.00 in Dubai at the DCC rate of 23.7848 is INR 4,756.96, plus the 1% fee. The ledger is debited at once.")
+                .pin("1234").amount(200_00, "AED").debits(4_756_96 + 47_57);
+        atm.cash = true;
+        add(t, "DCC-04", DCC, "International use turned off", "The currency is INR, but DE 19 shows a merchant in the USA. It is still an international transaction, so the issuer declines with 57.")
+                .use(intlOff).pin("1234").amount(10_00, "USD").expect(iss, "57");
+        add(t, "DCC-05", DCC, "DCC rate pushes it over the limit", "USD 230.00 would be INR 19,320.00 at the network's rate. At the DCC rate it is INR 20,092.80, over the POS limit of INR 20,000.00, so the issuer declines with 61.")
+                .pin("1234").amount(230_00, "USD").expect(iss, "61");
+        add(t, "DCC-06", DCC, "Insufficient funds", "USD 10.00 is INR 873.60 with DCC, on a card with INR 500.00. The issuer declines with 51.")
+                .use(low).pin("1234").amount(10_00, "USD").expect(iss, "51");
+        add(t, "DCC-07", DCC, "DCC purchase reversed", "The reversal gives back the INR amount and the cross-border fee, so nothing stays on hold.")
+                .pin("1234").amount(100_00, "USD").scenario(Scenario.REVERSAL);
+        add(t, "DCC-08", DCC, "Issuer down: stand-in approves", "USD 50.00 is INR 4,368.00 with DCC, within the stand-in limit, and no PIN is used. The issuer adds its 1% fee when the advice arrives.")
+                .amount(50_00, "USD").expect(By.STAND_IN, "00").scenario(Scenario.ISSUER_DOWN).holds(4_368_00 + 43_68);
     }
 
     private List<Case> build() {
@@ -380,11 +614,19 @@ final class SimCases {
             contactless(t);
         }
 
+        preAuth(t);
+        voids(t);
+        cardNotPresent(t, code);
+        dcc(t);
+        refunds(t);
+        reversals(t);
+
         for (Channel channel : List.of(POS, ATM, ECOM)) {
             Case c = add(t, channel + "-ANY", channel, "Your own " + channel + " transaction", "Type any card details and amount, choose the response code you expect, and submit. The account balances are not checked.")
                     .amount(100_00, "INR").cvc2Result(channel == ECOM ? "M" : null);
             c.custom = true;
         }
+        t.sort(Comparator.comparing(Case::section)); // keeps the order inside each section
         return List.copyOf(t);
     }
 }

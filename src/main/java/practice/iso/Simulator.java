@@ -9,9 +9,11 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 
 import org.jpos.iso.ISOException;
@@ -88,7 +90,8 @@ final class Simulator implements AutoCloseable {
         for (Case c : cases.all) {
             Map<String, Object> t = new LinkedHashMap<>();
             t.put("id", c.id);
-            t.put("channel", c.channel.name());
+            t.put("channel", c.device().name());
+            t.put("section", c.section().label);
             t.put("title", c.title);
             t.put("description", c.description);
             t.put("pan", c.pan);
@@ -186,20 +189,52 @@ final class Simulator implements AutoCloseable {
         messages.lastCounter(chip == null ? 0 : (int) chip.num("last_atc"));
         Messages m = build(c, in, messages);
 
-        boolean stopped = c.scenario == Scenario.ISSUER_DOWN && issuer != null;
+        boolean later = Set.of(Scenario.ISSUER_DOWN_COMPLETE, Scenario.ISSUER_DOWN_VOID, Scenario.ISSUER_DOWN_REVERSAL, Scenario.ISSUER_DOWN_REFUND)
+                .contains(c.scenario); // the original is approved first
+        boolean issuerDown = later || c.scenario == Scenario.ISSUER_DOWN;
+        boolean stopped = issuerDown && issuer != null;
         ISOMsg resp;
+        String cardStatus = null;
         try {
-            if (stopped) {
+            if (stopped && !later) {
                 stopIssuer();
                 log.append("\nIssuer stopped for this test.\n");
             }
             int step = 1;
+            String authCode = null;
             for (ISOMsg before : m.before()) {
-                exchange(before, " (step " + step++ + ", before the test message)", log);
+                quoteCode(before, authCode);
+                ISOMsg r = exchange(before, " (step " + step++ + ", before the test message)", log);
+                authCode = r != null && r.hasField(38) ? r.getString(38) : authCode;
+                if (step == 2 && c.scenario.nextDay) {
+                    db.update("UPDATE network_txn SET settlement_date = ? WHERE network_txn_id > ? AND terminal_id = ?",
+                            LocalDate.now().minusDays(1), lastNetworkId, terminalId);
+                    db.commit();
+                    log.append("\nThe purchase was moved to yesterday's business date for this test.\n");
+                }
+            }
+            if (c.scenario == Scenario.REVERSAL_NO_ANSWER) {
+                log.append("\nThe terminal ignores that answer, as if the line had failed, so it sends a reversal.\n");
+            }
+            if (c.scenario == Scenario.REFUND_BLOCKED) {
+                Db.Row card = db.first("SELECT status FROM card WHERE pan = ?", in.pan());
+                cardStatus = card == null ? null : card.str("status");
+                db.update("UPDATE card SET status = 'BLOCKED' WHERE pan = ?", in.pan());
+                db.commit();
+                log.append("\nThe card was blocked after the purchase.\n");
+            }
+            quoteCode(m.main(), authCode);
+            if (stopped && later) {
+                stopIssuer();
+                log.append("\nIssuer stopped before the test message.\n");
             }
             resp = exchange(m.main(), "", log);
         } finally {
-            if (stopped) {
+            if (cardStatus != null) {
+                db.update("UPDATE card SET status = ? WHERE pan = ?", cardStatus, in.pan());
+                db.commit();
+            }
+            if (stopped && issuer == null) {
                 startIssuer();
                 waitForLink();
                 log.append("\nIssuer started again.\n");
@@ -210,18 +245,23 @@ final class Simulator implements AutoCloseable {
         }
 
         List<Check> checks = new ArrayList<>(FieldRules.compare(m.main(), resp, scheme, c.by, expectedCode, c.cvc2Result, false));
-        boolean standIn = c.channel != Channel.NET && (c.scenario == Scenario.ISSUER_DOWN || c.scenario == Scenario.ISSUER_SLOW);
+        boolean standIn = c.channel != Channel.NET && (issuerDown || c.scenario == Scenario.ISSUER_SLOW);
         if (standIn) {
             boolean delivered = waitForAdvice(lastNetworkId);
-            checks.add(value("Advice", "0120 / 0220 advice to the issuer", "delivered", delivered ? "delivered" : "still waiting or never sent"));
+            checks.add(value("Advice", "Message the network owed the issuer", "delivered", delivered ? "delivered" : "still waiting or never sent"));
         }
         List<Db.Row> networkRows = db.query("SELECT * FROM network_txn WHERE network_txn_id > ? AND terminal_id = ? ORDER BY network_txn_id",
                 lastNetworkId, terminalId);
         List<Db.Row> authRows = db.query("SELECT * FROM auth_txn WHERE auth_id > ? AND terminal_id = ? ORDER BY auth_id", lastAuthId, terminalId);
-        List<Db.Row> outgoing = networkRows.stream().filter(r -> r.str("mti").equals("0100") && "APPROVED".equals(r.str("status"))
+        Set<Long> today = new HashSet<>(); // an older sale went out with its own day's file
+        for (Db.Row r : db.query("SELECT network_txn_id FROM network_txn WHERE network_txn_id > ? AND terminal_id = ? AND settlement_date = ?",
+                lastNetworkId, terminalId, LocalDate.now())) {
+            today.add(r.num("network_txn_id"));
+        }
+        List<Db.Row> outgoing = networkRows.stream().filter(r -> today.contains(r.num("network_txn_id")) && r.str("mti").equals("0100") && "APPROVED".equals(r.str("status"))
                 && r.minor("txn_amount") > r.minor("reversed_amount")).toList();
         if (!c.custom && c.networkCode == null) {
-            databaseChecks(c, in, checks, networkRows, outgoing.size());
+            databaseChecks(c, in, checks, networkRows, outgoing);
         }
         appendReasons(log, networkRows, authRows);
 
@@ -267,9 +307,79 @@ final class Simulator implements AutoCloseable {
             case REVERSAL, PARTIAL_REVERSAL -> {
                 ISOMsg original = request(c, in, from, in.amount());
                 before.add(original);
-                yield reversal(from, original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep);
+                yield reversal(from, original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep, "17");
             }
-            case UNKNOWN_REVERSAL -> reversal(from, request(c, in, from, in.amount()), null);
+            case REVERSAL_NO_ANSWER, REVERSAL_TWICE, ISSUER_DOWN_REVERSAL -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                before.add(original);
+                String reason = c.scenario == Scenario.REVERSAL_NO_ANSWER ? "68" : "17";
+                if (c.scenario == Scenario.REVERSAL_TWICE) {
+                    before.add(reversal(from, original, null, reason));
+                }
+                yield reversal(from, original, null, reason);
+            }
+            case REFUND, REFUND_PARTS, REFUND_TWICE, REFUND_UNKNOWN, REFUND_OTHER_CARD, REFUND_BLOCKED, REFUND_CANCELLED, REFUND_REVERSED, ISSUER_DOWN_REFUND -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                if (c.scenario != Scenario.REFUND_UNKNOWN) {
+                    before.add(original);
+                }
+                if (c.scenario == Scenario.REFUND_REVERSED) {
+                    before.add(reversal(from, original, null, "17"));
+                }
+                if (c.scenario == Scenario.REFUND_TWICE) {
+                    before.add(from.refundOf(original, in.amount()));
+                }
+                if (c.scenario == Scenario.REFUND_PARTS) {
+                    before.add(from.refundOf(original, in.amount() - c.keep));
+                }
+                ISOMsg refund = from.refundOf(original, c.keep > 0 ? c.keep : in.amount());
+                if (c.scenario == Scenario.REFUND_OTHER_CARD) {
+                    refund.set(2, cases.lowBalanceCard().pan());
+                }
+                if (c.scenario == Scenario.REFUND_CANCELLED) {
+                    before.add(refund);
+                    yield reversal(from, refund, null, "17");
+                }
+                yield refund;
+            }
+            case UNKNOWN_REVERSAL -> reversal(from, request(c, in, from, in.amount()), null, "17");
+            case COMPLETE, COMPLETE_TWICE, COMPLETE_UNKNOWN, ISSUER_DOWN_COMPLETE -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                if (c.scenario != Scenario.COMPLETE_UNKNOWN) {
+                    before.add(original);
+                }
+                if (c.scenario == Scenario.COMPLETE_TWICE) {
+                    before.add(from.completion(original, c.keep));
+                }
+                yield from.completion(original, c.keep);
+            }
+            case VOID, VOID_TWICE, VOID_UNKNOWN, VOID_WRONG_CODE, VOID_NEXT_DAY, VOID_COMPLETED, ISSUER_DOWN_VOID -> {
+                ISOMsg original = c.scenario == Scenario.VOID_COMPLETED
+                        ? from.preAuth(in.pan(), in.expiry(), in.amount(), Iso.currency(in.currency()), in.pin().isEmpty() ? null : in.pin())
+                        : request(c, in, from, in.amount());
+                original.set(41, terminalId);
+                long amount = c.keep > 0 ? c.keep : in.amount();
+                if (c.scenario != Scenario.VOID_UNKNOWN) {
+                    before.add(original);
+                }
+                if (c.scenario == Scenario.VOID_COMPLETED) {
+                    before.add(from.completion(original, c.keep));
+                }
+                if (c.scenario == Scenario.VOID_TWICE) {
+                    before.add(from.voidOf(original, amount));
+                }
+                ISOMsg m = from.voidOf(original, amount);
+                if (c.scenario == Scenario.VOID_WRONG_CODE) {
+                    m.set(38, "WRONG1");
+                }
+                yield m;
+            }
+            case MANDATE -> {
+                ISOMsg first = from.ecom(in.pan(), in.expiry(), 499_00, Iso.currency(in.currency()), c.card.cvc2(), true);
+                first.set(41, terminalId);
+                before.add(first);
+                yield request(c, in, from, in.amount());
+            }
             case BAD_CRYPTOGRAM, NO_CRYPTOGRAM -> {
                 ISOMsg m = request(c, in, from, in.amount());
                 Emv.replace(m, Emv.CRYPTOGRAM, c.scenario == Scenario.NO_CRYPTOGRAM ? null : "0123456789ABCDEF");
@@ -293,8 +403,15 @@ final class Simulator implements AutoCloseable {
         return new Messages(before, main);
     }
 
-    private ISOMsg reversal(McMessages from, ISOMsg original, Long keep) throws ISOException {
-        ISOMsg m = from.reversal(original, keep, "17");
+    /** Puts the real authorization code of the original into a completion or void. */
+    private static void quoteCode(ISOMsg m, String authCode) {
+        if (authCode != null && MessageFactory.CODE_NOT_KNOWN_YET.equals(m.getString(38))) {
+            m.set(38, authCode);
+        }
+    }
+
+    private ISOMsg reversal(McMessages from, ISOMsg original, Long keep, String reason) throws ISOException {
+        ISOMsg m = from.reversal(original, keep, reason);
         m.setMTI(SimCases.reversalMti(scheme));
         return m;
     }
@@ -303,7 +420,12 @@ final class Simulator implements AutoCloseable {
         Iso.Currency ccy = Iso.currency(in.currency());
         String pin = in.pin().isEmpty() ? null : in.pin();
         ISOMsg m = switch (c.channel) {
-            case POS, NET -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
+            case POS, NET, VOID -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
+            case PRE -> from.preAuth(in.pan(), in.expiry(), amount, ccy, pin);
+            case CNP -> c.recurring ? from.recurring(in.pan(), in.expiry(), amount, ccy)
+                    : from.mailPhone(in.pan(), in.expiry(), amount, ccy, in.cvc2());
+            case DCC -> ccy == null || c.localCurrency ? from.pos(in.pan(), in.expiry(), amount, ccy, pin)
+                    : from.dcc(in.pan(), in.expiry(), amount, ccy, pin, c.cash);
             case TAP -> from.tap(in.pan(), in.expiry(), amount, ccy, pin);
             case ATM -> from.atm(in.pan(), in.expiry(), amount, ccy, pin);
             case ECOM -> from.ecom(in.pan(), in.expiry(), amount, ccy, in.cvc2(), c.authenticated);
@@ -366,7 +488,7 @@ final class Simulator implements AutoCloseable {
         return false;
     }
 
-    private void databaseChecks(Case c, Inputs in, List<Check> checks, List<Db.Row> networkRows, int outgoing) throws SQLException {
+    private void databaseChecks(Case c, Inputs in, List<Check> checks, List<Db.Row> networkRows, List<Db.Row> outgoing) throws SQLException {
         String by = networkRows.isEmpty() ? "refused before logging" : networkRows.get(networkRows.size() - 1).str("responded_by");
         checks.add(value("Answered by", "Who made the decision", c.code.equals("91") && c.channel == Channel.NET ? "refused before logging"
                 : c.by == SimCases.By.STAND_IN ? "STIP" : c.by.name(), by));
@@ -375,8 +497,16 @@ final class Simulator implements AutoCloseable {
             checks.add(value("Ledger", "Account ledger balance (INR)", Iso.inr(c.ledger), a == null ? "no such account" : Iso.inr(a.minor("ledger_balance"))));
             checks.add(value("Hold", "Amount on hold (INR)", Iso.inr(c.hold), a == null ? "no such account" : Iso.inr(a.minor("hold_balance"))));
         }
-        checks.add(value("Outgoing", "Records for the outgoing file", String.valueOf(c.outgoing), String.valueOf(outgoing)));
+        checks.add(value("Outgoing", "Records for the outgoing file", String.valueOf(c.outgoing), String.valueOf(outgoing.size())));
+        if (c.section() == SimCases.Section.REFUND) {
+            long credit = outgoing.stream().filter(Simulator::isCredit).mapToLong(r -> r.minor("txn_amount") - r.minor("reversed_amount")).sum();
+            checks.add(value("Credit", "Refunded in the outgoing file (" + in.currency() + ")", Iso.inr(c.credit), Iso.inr(credit)));
+        }
         db.commit();
+    }
+
+    private static boolean isCredit(Db.Row r) {
+        return r.str("processing_code").startsWith("20");
     }
 
     private static Check value(String field, String name, String expected, String actual) {
@@ -386,7 +516,7 @@ final class Simulator implements AutoCloseable {
     }
 
     private void save(Case c, LocalDateTime started, List<Check> checks, ISOMsg resp, Map<String, Object> result, String runBy) throws SQLException {
-        long runId = db.insert("test_run", "run_id", "scheme", scheme.name(), "run_by", runBy, "test_id", c.id, "channel", c.channel.name(), "title", c.title, "started_at", started,
+        long runId = db.insert("test_run", "run_id", "scheme", scheme.name(), "run_by", runBy, "test_id", c.id, "channel", c.device().name(), "title", c.title, "started_at", started,
                 "result", result.get("result"), "checks_passed", result.get("passed"), "checks_total", result.get("total"),
                 "response_code", resp == null ? null : resp.getString(39), "output_folder", result.get("folder"));
         int n = 1;
@@ -444,8 +574,10 @@ final class Simulator implements AutoCloseable {
 
         String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
         if (outgoing.isEmpty()) {
-            result.put("outgoingNote", c.channel == Channel.ATM ? "No outgoing file: ATM is a single message, so it is never presented."
+            result.put("outgoingNote", c.channel == Channel.ATM || c.cash ? "No outgoing file: ATM is a single message, so it is never presented."
                     : c.networkCode != null ? "No outgoing file: network management messages carry no money."
+                    : networkRows.stream().anyMatch(r -> "PREAUTH".equals(r.str("status"))) ? "No outgoing file: a pre-authorization is presented only after its completion."
+                    : c.scenario == Scenario.VOID_NEXT_DAY ? "No outgoing file today: the sale went out with yesterday's."
                     : "No outgoing file: there is no approved amount left to present.");
         } else {
             String name = scheme.name() + "_OUTGOING_" + date + ".txt";
@@ -482,14 +614,14 @@ final class Simulator implements AutoCloseable {
     private List<String> outgoingFile(List<Db.Row> rows) {
         List<String> lines = new ArrayList<>();
         lines.add("H|" + scheme.name() + "-STYLE OUTGOING (practice layout)|ACQUIRER=" + MessageFactory.ACQUIRER_ID + "|BUSINESS_DATE=" + LocalDate.now());
-        lines.add("# D|TXN_CODE|ARN|PAN|AUTH_CODE|RRN|NETWORK_REF|CHANNEL|MCC|MERCHANT|ACQ_COUNTRY|TXN_CCY|TXN_AMOUNT");
+        lines.add("# D|TXN_CODE|ARN|PAN|AUTH_CODE|RRN|NETWORK_REF|CHANNEL|MCC|MERCHANT|ACQ_COUNTRY|TXN_CCY|TXN_AMOUNT|DEBIT_CREDIT");
         long total = 0;
         for (Db.Row r : rows) {
             long amount = r.minor("txn_amount") - r.minor("reversed_amount");
             total += amount;
-            lines.add(String.join("|", "D", scheme.purchaseCode, SchemeFiles.arn(LocalDate.now(), r.num("network_txn_id")), r.str("pan_masked"), r.str("auth_code"),
+            lines.add(String.join("|", "D", isCredit(r) ? scheme.refundCode() : scheme.purchaseCode, SchemeFiles.arn(LocalDate.now(), r.num("network_txn_id")), r.str("pan_masked"), r.str("auth_code"),
                     r.str("rrn"), r.str("network_ref"), r.str("channel"), r.str("mcc"), r.str("merchant_name"), r.str("acquirer_country"),
-                    r.str("txn_currency"), Db.amount(amount).toPlainString()));
+                    r.str("txn_currency"), Db.amount(amount).toPlainString(), isCredit(r) ? "C" : "D"));
         }
         lines.add("T|DETAIL_RECORDS=" + rows.size() + "|HASH_TOTAL=" + Db.amount(total).toPlainString());
         return lines;

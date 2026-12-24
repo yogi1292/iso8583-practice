@@ -31,10 +31,17 @@ This opens http://localhost:8090 in your browser. It needs no other window, beca
 The first time, the page asks you to create the **super admin** login. There is no built-in password. After signing in, the home page shows a card for **Visa**, **Mastercard** and **RuPay**, each with its latest results. Open one to reach its test cases:
 
 1. Click **Sign on**. Until then the network answers 91. Each network has its own sign-on.
-2. Choose **POS**, **ATM**, **ECOM** or **Network** (sign-on, sign-off and echo tests), or **Tap** on RuPay (contactless chip tests), then a test case on the left. You see its description, the data elements to be sent and what is expected back.
+2. Choose where the transaction happens, then a test case on the left: **POS**, **ATM**, **ECOM** or **Network**. Inside each one, click a heading such as **Refund** or **Reversal** to open its tests. You see its description, the data elements to be sent and what is expected back.
 3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
 4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
-5. **Run all** runs every test case for that channel.
+5. **Run all** runs every test case in the open tab, and **Run** next to a heading runs only that group. There are 115 for Visa and Mastercard and 129 for RuPay.
+
+| | Groups |
+|---|---|
+| POS | Purchase, Tap (RuPay contactless chip), Pre-auth, Void, Refund, Reversal, DCC |
+| ATM | Withdrawal and balance, Reversal, DCC |
+| ECOM | 3-D Secure purchase, Phone order and subscription, Refund, Reversal |
+| Network | Sign-on, sign-off and echo |
 
 | Role | Can do |
 |---|---|
@@ -53,6 +60,19 @@ New users get a temporary password and must change it the first time. Five wrong
 | Wrong security code | N7 | 05 | 05 |
 | Network reference | DE 62 | DE 63 | DE 63 |
 | Reversal | 0400 | 0420 | 0420 |
+
+**How the later messages look here**
+
+| | Message | Main fields |
+|---|---|---|
+| Pre-authorization | 0100 | DE 25 = 06. Blocks money, but is not presented |
+| Completion | 0220 | DE 25 = 06, final amount in DE 4, DE 38 and DE 90 from the original |
+| Void | 0200 | DE 3 = 020000, full amount, DE 38 and DE 90 from the original, same business day |
+| Refund | 0100 | DE 3 = 200000, DE 38 and DE 90 from the purchase, any later day, full or in parts. Goes to the outgoing file as a credit |
+| Reversal | 0400 / 0420 | DE 90, DE 39 = reason, DE 95 = amount that stays charged (partial only) |
+| Phone order | 0100 | DE 22 = 012, DE 25 = 08, security code, no 3-D Secure |
+| Subscription payment | 0100 | DE 22 = 102, no security code. Needs an earlier 3-D Secure payment to that merchant |
+| DCC | 0100 / 0200 | DE 4 in INR, DE 49 = 356, foreign DE 19, DCC details in DE 48 |
 
 RuPay also has 14 contactless tests. A tap sends DE 23, 35 and chip data in DE 55. The issuer checks the cryptogram and the chip counter, and answers the card in tag 91. The tags are the public EMV ones, but the cryptograms are practice values. These tests are our own, not NPCI's test plan.
 
@@ -121,7 +141,7 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 250 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 429 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database

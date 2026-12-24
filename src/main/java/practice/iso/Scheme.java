@@ -40,6 +40,16 @@ enum Scheme {
         this.settlementTitle = settlementTitle;
     }
 
+    /** The same for a refund. Mastercard keeps the function code and shows processing code 20. */
+    String refundCode() {
+        return switch (this) {
+            case VISA -> "TC06";
+            case MASTERCARD -> "1240-200-20";
+            case RUPAY -> "REFUND";
+            case AMEX -> "CREDIT";
+        };
+    }
+
     /**
      * Visa 4; Amex 34, 37; Mastercard 51-55 and 2221-2720; RuPay 60, 65, 81,
      * 82, 508. (65 is also used by Discover outside India.) Null when unknown.

@@ -73,7 +73,7 @@ final class DbIssuer implements Issuer {
     public synchronized Outcome handle(ISOMsg req) throws ISOException {
         try {
             db.ready();
-            Outcome out = switch (req.getMTI()) {
+            Outcome out = McMessages.isRefund(req) ? refund(req) : McMessages.isFollowUp(req) ? followUp(req) : switch (req.getMTI()) {
                 case "0800" -> networkManagement(req);
                 case "0100", "0200" -> financial(req);
                 case "0120", "0220" -> advice(req);
@@ -217,7 +217,7 @@ final class DbIssuer implements Issuer {
             return d.with("61", "INR " + Iso.inr(d.billed) + " is over the INR " + Iso.inr(NO_PIN_LIMIT) + " limit for a tap without a PIN");
         }
         long usedToday = db.first("SELECT COALESCE(SUM(a.billing_amount), 0) AS used FROM auth_txn a WHERE a.card_id = ?"
-                + " AND a.channel = ? AND a.business_date = ? AND a.status = 'APPROVED' AND a.mti IN ('0100', '0200')"
+                + " AND a.channel = ? AND a.business_date = ? AND a.status = 'APPROVED' AND a.mti IN ('0100', '0200') AND a.processing_code NOT LIKE '20%'"
                 + " AND a.recorded_at >= (SELECT COALESCE(c.limits_reset_at, a.recorded_at) FROM card c WHERE c.card_id = a.card_id)",
                 card.num("card_id"), channel.name(), LocalDate.now()).minor("used");
         if (usedToday + d.billed > limit.minor("daily_limit")) {
@@ -280,7 +280,11 @@ final class DbIssuer implements Issuer {
     }
 
     /** ECOM has no chip or PIN, so CVC2 and 3-D Secure take their place. */
-    private Decision checkEcom(ISOMsg req, Decision d, Db.Row card) {
+    private Decision checkEcom(ISOMsg req, Decision d, Db.Row card) throws SQLException {
+        String entry = req.getString(22).substring(0, 2);
+        if (entry.equals(Channel.STORED_CARD)) {
+            return hasMandate(req, card) ? null : d.with("05", "recurring payment, but the customer never authenticated a first payment to this merchant");
+        }
         String cvc2 = Ecom.securityCode(req);
         if (cvc2 == null) {
             return d.with("30", "format error: ECOM needs the card security code");
@@ -289,12 +293,23 @@ final class DbIssuer implements Issuer {
         if ("N".equals(d.cvc2Result)) {
             return d.with(Scheme.fromPan(card.str("pan")) == Scheme.VISA ? "N7" : "05", "card security code does not match");
         }
+        if (entry.equals(Channel.MAIL_PHONE)) {
+            boolean domestic = !req.hasField(19) || Iso.INDIA.equals(req.getString(19));
+            return domestic ? d.with("05", "mail or phone order in India without a second factor") : null;
+        }
         if (!Ecom.authenticated(req)) {
             return d.with("05", "customer was not authenticated with 3-D Secure");
         }
         String expected = PracticeHsm.aav(card.str("pan"), req.getString(42), req.getString(4), req.getString(49));
         return expected.equals(Ecom.proof(req)) ? null
                 : d.with("63", "3-D Secure proof is not valid for this card, merchant and amount");
+    }
+
+    /** A subscription starts with a payment the customer approved with 3-D Secure. Later ones lean on it. */
+    private boolean hasMandate(ISOMsg req, Db.Row card) throws SQLException {
+        return db.first("SELECT a.auth_id FROM auth_txn a WHERE a.card_id = ? AND a.merchant_name = ? AND a.status = 'APPROVED' AND a.mti = '0100'"
+                + " AND a.pos_entry_mode LIKE '81%' AND a.recorded_at >= (SELECT COALESCE(c.limits_reset_at, a.recorded_at) FROM card c WHERE c.card_id = a.card_id)",
+                card.num("card_id"), req.hasField(43) ? req.getString(43).replaceAll(" +", " ").trim() : "") != null;
     }
 
     /** Works out the INR billing amount and the issuer's fee. */
@@ -371,11 +386,65 @@ final class DbIssuer implements Issuer {
             if (keep > remaining) {
                 d.with("13", "replacement amount in DE 95 is more than the amount still charged");
             } else {
-                long released = release(original, keep);
+                boolean refund = original.str("processing_code").startsWith("20"); // its approval moved no money
+                long released = refund ? 0 : release(original, keep);
                 db.update("UPDATE auth_txn SET reversed_amount = ?, status = ? WHERE auth_id = ?",
                         Db.amount(original.minor("txn_amount") - keep), keep == 0 ? "REVERSED" : "APPROVED", original.num("auth_id"));
-                d.with("00", (keep == 0 ? "full" : "partial") + " reversal, INR " + Iso.inr(released) + " given back");
+                d.with("00", refund ? "refund cancelled, there will be no credit" : (keep == 0 ? "full" : "partial") + " reversal, INR " + Iso.inr(released) + " given back");
             }
+        }
+        long id = record(req, req.getMTI(), d, null, "ISSUER", "00".equals(d.code) ? "ACCEPTED" : "DECLINED");
+        if (original != null) {
+            db.update("UPDATE auth_txn SET reversal_of = ? WHERE auth_id = ?", original.num("auth_id"), id);
+        }
+        return new Outcome(AuthEngine.respond(req, d.code), d.reason, 0);
+    }
+
+    /**
+     * Money coming back is accepted even when the card is blocked or expired.
+     * The approval moves nothing yet: the credit is posted when the merchant's
+     * record arrives in clearing, just as a purchase is.
+     */
+    private Outcome refund(ISOMsg req) throws ISOException, SQLException {
+        String de90 = req.getString(90);
+        Db.Row original = findOriginal(de90.substring(0, 4), de90.substring(4, 10), de90.substring(10, 20), req.getString(41));
+        Decision d = new Decision();
+        d.card = db.first("SELECT * FROM card WHERE pan = ?", req.getString(2));
+        if (d.card == null) {
+            d.with("14", "no card with this PAN");
+        } else if (original == null || !"APPROVED".equals(original.str("status")) || original.num("card_id") != d.card.num("card_id")
+                || !req.getString(38).equals(original.str("auth_code"))) {
+            d.with("25", "no approved purchase matches DE 90, the card and the authorization code");
+        } else {
+            d.billed = Long.parseLong(req.getString(req.hasField(6) ? 6 : 4));
+            d.with("00", "refund accepted, INR " + Iso.inr(d.billed) + " to be credited after clearing");
+        }
+        long id = record(req, req.getMTI(), d, req.getString(38), "ISSUER", "00".equals(d.code) ? "APPROVED" : "DECLINED");
+        if (original != null) {
+            db.update("UPDATE auth_txn SET reversal_of = ? WHERE auth_id = ?", original.num("auth_id"), id);
+        }
+        return new Outcome(AuthEngine.respond(req, d.code), d.reason, 0);
+    }
+
+    /** A completion keeps only the final amount blocked; a void gives everything back. */
+    private Outcome followUp(ISOMsg req) throws ISOException, SQLException {
+        boolean completion = req.getMTI().equals("0220");
+        String de90 = req.getString(90);
+        Db.Row original = findOriginal(de90.substring(0, 4), de90.substring(4, 10), de90.substring(10, 20), req.getString(41));
+        String status = original == null ? "" : original.str("status");
+        long keep = completion ? Long.parseLong(req.getString(4)) : 0;
+        Decision d = new Decision();
+        if (!completion && status.equals("REVERSED")) {
+            d.with("00", "already voided, nothing changed");
+        } else if (!status.equals("APPROVED") || !req.getString(38).equals(original.str("auth_code"))) {
+            d.with("25", "no approved original matches DE 90 and the authorization code");
+        } else if (keep > original.minor("txn_amount") - original.minor("reversed_amount")) {
+            d.with("13", "the final amount is more than was pre-authorized");
+        } else {
+            long released = release(original, keep);
+            db.update("UPDATE auth_txn SET reversed_amount = ?, status = ? WHERE auth_id = ?",
+                    Db.amount(original.minor("txn_amount") - keep), completion ? "APPROVED" : "REVERSED", original.num("auth_id"));
+            d.with("00", (completion ? "pre-authorization completed" : "void") + ", INR " + Iso.inr(released) + " given back");
         }
         long id = record(req, req.getMTI(), d, null, "ISSUER", "00".equals(d.code) ? "ACCEPTED" : "DECLINED");
         if (original != null) {

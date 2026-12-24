@@ -10,6 +10,7 @@ import org.jpos.iso.ISOMsg;
  */
 final class McMessages {
 
+    private static final String PRE_AUTH = "06";
     static final String NO_3DS = "210";
     static final String FULL_3DS = "212";
 
@@ -56,6 +57,66 @@ final class McMessages {
     /** The card's transaction counter (ATC): the next tap uses the number after this one. */
     void lastCounter(int value) {
         counter = value;
+    }
+
+    /** 0100 pre-authorization at a hotel: DE 25 = 06. The money is only blocked until a completion says how much is due. */
+    ISOMsg preAuth(String pan, String expiry, long amount, Iso.Currency ccy, String pin) throws ISOException {
+        ISOMsg m = pos(pan, expiry, amount, ccy, pin);
+        m.set(18, "7011");
+        m.set(25, PRE_AUTH);
+        m.set(43, "PRACTICE HOTEL " + m.getString(43).substring(15));
+        return m;
+    }
+
+    ISOMsg completion(ISOMsg preAuth, long finalAmount) throws ISOException {
+        return factory.followUp("0220", preAuth, "000000", finalAmount);
+    }
+
+    ISOMsg voidOf(ISOMsg purchase, long amount) throws ISOException {
+        return factory.followUp("0200", purchase, "020000", amount);
+    }
+
+    /** 0100, the customer read the card details out by phone or wrote them on a form. DE 22 = 012, DE 25 = 08, no 3-D Secure. */
+    ISOMsg mailPhone(String pan, String expiry, long amount, Iso.Currency ccy, String cvc2) throws ISOException {
+        ISOMsg m = ecom(pan, expiry, amount, ccy, cvc2, false);
+        m.set(18, "4722");
+        m.set(22, Channel.MAIL_PHONE + "2");
+        m.set(25, "08");
+        m.set(42, "TRAVELDESK00001");
+        m.set(43, "PRACTICE TRAVEL " + m.getString(43).substring(16));
+        Ecom.setIndicator(m, "01");
+        return m;
+    }
+
+    /** 0100, a later subscription payment with the card on file. The customer is not there and the merchant may not keep the security code. */
+    ISOMsg recurring(String pan, String expiry, long amount, Iso.Currency ccy) throws ISOException {
+        ISOMsg m = ecom(pan, expiry, amount, ccy, "", false);
+        m.set(22, Channel.STORED_CARD + "2");
+        Ecom.setIndicator(m, "02");
+        return m;
+    }
+
+    /** The customer abroad chose to pay in INR. "amount" is in the local currency; DE 4 holds the converted INR amount. */
+    ISOMsg dcc(String pan, String expiry, long amount, Iso.Currency ccy, String pin, boolean cash) throws ISOException {
+        return cash ? factory.dccCashWithdrawal(pan, expiry, ccy, amount, pin) : factory.dccPurchase(pan, expiry, ccy, amount, pin);
+    }
+
+    /** The customer returned the goods. The credit is a transaction of its own, with its own network reference. */
+    ISOMsg refundOf(ISOMsg purchase, long amount) throws ISOException {
+        return factory.followUp("0100", purchase, "200000", amount);
+    }
+
+    static boolean isRefund(ISOMsg m) throws ISOException {
+        return m.getMTI().equals("0100") && m.hasField(3) && m.getString(3).startsWith("20") && m.hasField(90);
+    }
+
+    static boolean isPreAuth(ISOMsg m) {
+        return m.hasField(25) && PRE_AUTH.equals(m.getString(25));
+    }
+
+    /** A completion or a void: it changes an earlier transaction instead of starting a new one. */
+    static boolean isFollowUp(ISOMsg m) throws ISOException {
+        return m.hasField(90) && (m.getMTI().equals("0220") || (m.getMTI().equals("0200") && m.getString(3).startsWith("02")));
     }
 
     ISOMsg reversal(ISOMsg original, Long keepAmount, String reason) throws ISOException {

@@ -241,7 +241,7 @@ public final class McNetwork implements AutoCloseable {
         try {
             db.ready();
             ISOMsg resp = switch (req.getMTI()) {
-                case "0100", "0200" -> financial(req);
+                case "0100", "0200", "0220" -> McMessages.isRefund(req) ? refund(req) : McMessages.isFollowUp(req) ? followUp(req) : req.getMTI().equals("0220") ? AuthEngine.respond(req, "12") : financial(req);
                 case "0400", "0420" -> reversal(req);
                 default -> AuthEngine.respond(req, "12");
             };
@@ -286,28 +286,15 @@ public final class McNetwork implements AutoCloseable {
         }
 
         ISOMsg out = (ISOMsg) req.clone();
-        String ref = switch (scheme) {
-            case VISA -> String.format("3%s%010d", LocalDate.now().format(DateTimeFormatter.ofPattern("yDDD")).substring(3), id);
-            case RUPAY -> String.format("RUP%09d", id);
-            default -> String.format("MCC%09d", id);
-        };
+        String ref = newReference(id);
         out.set(15, LocalDate.now().format(MMDD));
         out.set(Ecom.referenceField(scheme), ref);
-        long billed = Long.parseLong(req.getString(4));
         String billingCurrency = range.str("billing_currency");
-        if (!req.getString(49).equals(billingCurrency)) {
-            Db.Row fx = db.first("SELECT rate FROM fx_rate WHERE from_currency = ? AND to_currency = ? AND rate_date <= ?"
-                    + " ORDER BY rate_date DESC", req.getString(49), billingCurrency, LocalDate.now());
-            if (fx == null) {
-                return declined(req, id, "12", "no exchange rate from " + req.getString(49) + " to " + billingCurrency);
-            }
-            long rate4 = fx.dec("rate").movePointRight(4).longValueExact();
-            billed = Iso.toInr(billed, rate4);
-            out.set(6, String.format("%012d", billed));
-            out.set(10, Iso.rateField(rate4));
-            out.set(51, billingCurrency);
-            db.update("UPDATE network_txn SET conversion_rate = ? WHERE network_txn_id = ?", fx.dec("rate"), id);
+        Long converted = convert(req, out, id, billingCurrency);
+        if (converted == null) {
+            return declined(req, id, "12", "no exchange rate from " + req.getString(49) + " to " + billingCurrency);
         }
+        long billed = converted;
         db.update("UPDATE network_txn SET network_ref = ?, scheme = ?, issuer_id = ?, billing_amount = ?, billing_currency = ?"
                 + " WHERE network_txn_id = ?", ref, range.str("scheme"), range.str("issuer_id"), Db.amount(billed),
                 billingCurrency, id);
@@ -319,7 +306,36 @@ public final class McNetwork implements AutoCloseable {
             return standIn(req, out, id, channel, billed, wasUp ? "no answer in time" : "issuer is not connected");
         }
         finish(id, resp.getString(39), DbIssuer.field(resp, 38), "ISSUER", "answered by the issuer");
+        markPreAuth(req, id, resp.getString(39));
         return resp;
+    }
+
+    private String newReference(long id) {
+        return switch (scheme) {
+            case VISA -> String.format("3%s%010d", LocalDate.now().format(DateTimeFormatter.ofPattern("yDDD")).substring(3), id);
+            case RUPAY -> String.format("RUP%09d", id);
+            default -> String.format("MCC%09d", id);
+        };
+    }
+
+    /** Works out the billing amount and adds DE 6, 10 and 51 when the currencies differ. Null means there is no exchange rate. */
+    private Long convert(ISOMsg req, ISOMsg out, long id, String billingCurrency) throws SQLException {
+        long amount = Long.parseLong(req.getString(4));
+        if (req.getString(49).equals(billingCurrency)) {
+            return amount;
+        }
+        Db.Row fx = db.first("SELECT rate FROM fx_rate WHERE from_currency = ? AND to_currency = ? AND rate_date <= ?"
+                + " ORDER BY rate_date DESC", req.getString(49), billingCurrency, LocalDate.now());
+        if (fx == null) {
+            return null;
+        }
+        long rate4 = fx.dec("rate").movePointRight(4).longValueExact();
+        long billed = Iso.toInr(amount, rate4);
+        out.set(6, String.format("%012d", billed));
+        out.set(10, Iso.rateField(rate4));
+        out.set(51, billingCurrency);
+        db.update("UPDATE network_txn SET conversion_rate = ? WHERE network_txn_id = ?", fx.dec("rate"), id);
+        return billed;
     }
 
     private ISOMsg declined(ISOMsg req, long id, String code, String reason) throws ISOException, SQLException {
@@ -358,6 +374,7 @@ public final class McNetwork implements AutoCloseable {
             resp.set(38, authCode);
         }
         finish(id, code, authCode, "STIP", why + "; " + reason);
+        markPreAuth(req, id, code);
 
         ISOMsg advice = (ISOMsg) forwarded.clone();
         advice.setMTI(req.getMTI().substring(0, 2) + "20");
@@ -381,8 +398,11 @@ public final class McNetwork implements AutoCloseable {
         Db.Row original = findOriginal(de90.substring(0, 4), de90.substring(4, 10), de90.substring(10, 20), req.getString(41));
         long id = record(req, Channel.of(req));
         String status = original == null ? "" : original.str("status");
-        if (!status.equals("APPROVED") && !status.equals("REVERSED")) {
+        if (!status.equals("APPROVED") && !status.equals("PREAUTH") && !status.equals("REVERSED")) {
             return declined(req, id, "25", "no approved original matches DE 90");
+        }
+        if (refunded(original) > 0) {
+            return declined(req, id, "25", "the purchase was already refunded, so it cannot be reversed as well");
         }
         db.update("UPDATE network_txn SET reversal_of = ?, network_ref = ? WHERE network_txn_id = ?",
                 original.num("network_txn_id"), original.str("network_ref"), id);
@@ -402,12 +422,133 @@ public final class McNetwork implements AutoCloseable {
         if (resp == null) {
             queue(id, "REVERSAL", out);
         }
-        finish(id, code, null, resp == null ? "NETWORK" : "ISSUER",
+        finish(id, code, null, resp == null ? "STIP" : "ISSUER",
                 resp == null ? "accepted; the issuer gets it when it is back" : "answered by the issuer");
-        if ("00".equals(code) && status.equals("APPROVED")) {
+        if ("00".equals(code) && !status.equals("REVERSED")) {
             db.update("UPDATE network_txn SET reversed_amount = ?, status = ? WHERE network_txn_id = ?",
-                    Db.amount(total - keep), keep == 0 ? "REVERSED" : "APPROVED", original.num("network_txn_id"));
+                    Db.amount(total - keep), keep == 0 ? "REVERSED" : status, original.num("network_txn_id"));
         }
+        return AuthEngine.respond(out, code);
+    }
+
+    // ---------------------------------------------------------------- completion and void
+
+    /** An approved pre-authorization waits as PREAUTH. Only its completion makes it an amount to present for clearing. */
+    private void markPreAuth(ISOMsg req, long id, String code) throws SQLException {
+        if (McMessages.isPreAuth(req) && "00".equals(code)) {
+            db.update("UPDATE network_txn SET status = 'PREAUTH' WHERE network_txn_id = ?", id);
+        }
+    }
+
+    private ISOMsg followUp(ISOMsg req) throws ISOException, SQLException {
+        for (int field : new int[] {2, 4, 38, 41, 49}) {
+            if (!req.hasField(field)) {
+                log("Declined 30: DE " + field + " is missing");
+                return AuthEngine.respond(req, "30");
+            }
+        }
+        if (req.getString(90).length() < 20) {
+            return AuthEngine.respond(req, "30");
+        }
+        boolean completion = req.getMTI().equals("0220");
+        String de90 = req.getString(90);
+        Db.Row original = findOriginal(de90.substring(0, 4), de90.substring(4, 10), de90.substring(10, 20), req.getString(41));
+        long id = record(req, Channel.of(req));
+        if (original == null || !original.str("mti").equals("0100") || !Iso.maskPan(req.getString(2)).equals(original.str("pan_masked"))
+                || !req.getString(38).equals(original.str("auth_code"))) {
+            return declined(req, id, "25", "no original with this card, DE 90 and authorization code");
+        }
+        String status = original.str("status");
+        if (!status.equals(completion ? "PREAUTH" : "APPROVED") || isRefund(original) || refunded(original) > 0) {
+            return declined(req, id, "25", completion ? "the pre-authorization is not open (" + status + ")" : "the purchase cannot be voided (" + status + ")");
+        }
+        if (!completion && db.first("SELECT network_txn_id FROM network_txn WHERE network_txn_id = ? AND settlement_date = ?",
+                original.num("network_txn_id"), LocalDate.now()) == null) {
+            return declined(req, id, "12", "the business day has closed, so this needs a refund instead of a void");
+        }
+        long amount = Long.parseLong(req.getString(4));
+        long remaining = original.minor("txn_amount") - original.minor("reversed_amount");
+        boolean amountFits = completion ? amount > 0 && amount <= remaining : amount == remaining;
+        if (!amountFits || !req.getString(49).equals(original.str("txn_currency"))) {
+            return declined(req, id, "13", completion ? "the final amount is zero or more than was pre-authorized" : "a void must be for the full amount");
+        }
+        db.update("UPDATE network_txn SET reversal_of = ?, network_ref = ? WHERE network_txn_id = ?",
+                original.num("network_txn_id"), original.str("network_ref"), id);
+        ISOMsg out = (ISOMsg) req.clone();
+        out.set(15, LocalDate.now().format(MMDD));
+        out.set(Ecom.referenceField(scheme), original.str("network_ref"));
+        db.commit();
+
+        ISOMsg resp = issuerUp() && deliverWaiting() ? askIssuer(out) : null;
+        String code = resp == null ? "00" : resp.getString(39);
+        if (resp == null) {
+            queue(id, completion ? "COMPLETION" : "VOID", out);
+        }
+        finish(id, code, null, resp == null ? "STIP" : "ISSUER", resp == null ? "accepted; the issuer gets it when it is back" : "answered by the issuer");
+        if ("00".equals(code)) {
+            db.update("UPDATE network_txn SET reversed_amount = ?, status = ? WHERE network_txn_id = ?",
+                    Db.amount(original.minor("txn_amount") - (completion ? amount : 0)), completion ? "APPROVED" : "VOIDED", original.num("network_txn_id"));
+        }
+        return AuthEngine.respond(out, code);
+    }
+
+    // ---------------------------------------------------------------- refund
+
+    private static boolean isRefund(Db.Row txn) {
+        return txn.str("processing_code") != null && txn.str("processing_code").startsWith("20");
+    }
+
+    /** How much of a purchase its refunds have already given back. */
+    private long refunded(Db.Row original) throws SQLException {
+        return db.first("SELECT COALESCE(SUM(txn_amount - reversed_amount), 0) AS total FROM network_txn WHERE reversal_of = ?"
+                + " AND mti = '0100' AND processing_code LIKE '20%' AND status = 'APPROVED'", original.num("network_txn_id")).minor("total");
+    }
+
+    /** A refund may come on any later day and may be split, but all refunds together cannot be more than the purchase. */
+    private ISOMsg refund(ISOMsg req) throws ISOException, SQLException {
+        for (int field : new int[] {2, 4, 7, 11, 38, 41, 49}) {
+            if (!req.hasField(field)) {
+                log("Declined 30: DE " + field + " is missing");
+                return AuthEngine.respond(req, "30");
+            }
+        }
+        if (req.getString(90).length() < 20) {
+            return AuthEngine.respond(req, "30");
+        }
+        boolean duplicate = findOriginal(req.getMTI(), req.getString(11), req.getString(7), req.getString(41)) != null;
+        String de90 = req.getString(90);
+        Db.Row original = findOriginal(de90.substring(0, 4), de90.substring(4, 10), de90.substring(10, 20), req.getString(41));
+        long id = record(req, Channel.of(req));
+        if (duplicate) {
+            return declined(req, id, "94", "duplicate: same terminal, STAN and DE 7 seen before");
+        }
+        if (original == null || !original.str("mti").equals("0100") || isRefund(original) || !"APPROVED".equals(original.str("status"))
+                || !Iso.maskPan(req.getString(2)).equals(original.str("pan_masked")) || !req.getString(38).equals(original.str("auth_code"))) {
+            return declined(req, id, "25", "no approved purchase with this card, DE 90 and authorization code");
+        }
+        long amount = Long.parseLong(req.getString(4));
+        long left = original.minor("txn_amount") - original.minor("reversed_amount") - refunded(original);
+        if (amount <= 0 || amount > left || !req.getString(49).equals(original.str("txn_currency"))) {
+            return declined(req, id, "13", "only " + Iso.inr(left) + " of the purchase is left to refund");
+        }
+        ISOMsg out = (ISOMsg) req.clone();
+        Long billed = convert(req, out, id, original.str("billing_currency"));
+        if (billed == null) {
+            return declined(req, id, "12", "no exchange rate for " + req.getString(49));
+        }
+        String ref = newReference(id);
+        out.set(15, LocalDate.now().format(MMDD));
+        out.set(Ecom.referenceField(scheme), ref);
+        db.update("UPDATE network_txn SET reversal_of = ?, network_ref = ?, scheme = ?, issuer_id = ?, billing_amount = ?, billing_currency = ? WHERE network_txn_id = ?",
+                original.num("network_txn_id"), ref, original.str("scheme"), original.str("issuer_id"), Db.amount(billed), original.str("billing_currency"), id);
+        db.commit();
+
+        ISOMsg resp = issuerUp() && deliverWaiting() ? askIssuer(out) : null;
+        String code = resp == null ? "00" : resp.getString(39);
+        if (resp == null) {
+            queue(id, "REFUND", out);
+        }
+        finish(id, code, req.getString(38), resp == null ? "STIP" : "ISSUER", resp == null ? "accepted; the issuer gets it when it is back" : "answered by the issuer");
         return AuthEngine.respond(out, code);
     }
 

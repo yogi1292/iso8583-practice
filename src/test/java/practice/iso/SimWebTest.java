@@ -193,7 +193,7 @@ class SimWebTest {
         String run = boss.post("/api/run", "network", "VISA", "id", c.id, "pan", c.pan, "expiry", c.expiry, "cvc2", c.cvc2, "pin", "", "amount", "100", "currency", "INR");
         assertTrue(run.contains("\"result\":\"PASS\"") && run.contains("N7"), run);
         String home = boss.get("/api/home");
-        assertTrue(home.contains("\"network\":\"VISA\",\"name\":\"Visa\",\"tests\":56,\"passed\":1,\"failed\":0"), home);
+        assertTrue(home.contains("\"network\":\"VISA\",\"name\":\"Visa\",\"tests\":115,\"passed\":1,\"failed\":0"), home);
         assertTrue(home.contains("super@example.com"), "the dashboard says who ran it");
         boss.get("/api/state?network=AMEX");
         assertEquals(400, boss.status);

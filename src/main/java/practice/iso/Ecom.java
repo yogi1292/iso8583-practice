@@ -50,6 +50,13 @@ final class Ecom {
         d.writeTo(m, 48);
     }
 
+    /** Visa says how the order was taken in the e-commerce indicator: 01 mail or phone, 02 recurring. The others show it in DE 22 only. */
+    static void setIndicator(ISOMsg m, String indicator) {
+        if (visa(m)) {
+            De48.of(m, 60).set(8, indicator).writeTo(m, 60);
+        }
+    }
+
     static String securityCode(ISOMsg m) {
         return visa(m) ? De48.of(m, 126).get(10) : De48.of(m, 48).get(De48.CVC2);
     }
@@ -89,6 +96,12 @@ final class Ecom {
     }
 
     static String describe(ISOMsg m, int field) {
+        String v = m.getString(field);
+        if (field == 48 && v != null && v.startsWith("DCC") && v.length() == 30) { // the layout in MessageFactory.dccDetails
+            Iso.Currency ccy = Iso.currency(v.substring(3, 6));
+            return "DCC: " + (ccy == null ? v.substring(3, 6) : ccy.alpha()) + " " + Iso.inr(Long.parseLong(v.substring(6, 18)))
+                    + " at " + Iso.rateText(v.substring(18, 26)) + ", margin " + Integer.parseInt(v.substring(26)) / 100 + "%";
+        }
         ISOMsg copy = (ISOMsg) m.clone();
         hideSecurityCode(copy, "***");
         return De48.of(copy, field).describe();

@@ -118,6 +118,32 @@ class SimulatorTest {
     }
 
     @Test
+    @DisplayName("A refund is a credit in the outgoing file, and yesterday's sale is not presented again")
+    void refundIsACredit() throws Exception {
+        for (Scheme scheme : SimWeb.NETWORKS) {
+            SimCases.Case c = SimCases.of(scheme).byId("REF-02");
+            Map<String, Object> r = SIMULATORS.get(scheme).run(c, inputs(c), "00", "test");
+            String folder = (String) r.get("folder");
+            @SuppressWarnings("unchecked")
+            String name = ((List<String>) r.get("files")).stream().filter(f -> f.contains("OUTGOING")).findFirst().orElseThrow();
+            List<String> records = Files.readAllLines(SIMULATORS.get(scheme).file(folder, name)).stream().filter(l -> l.startsWith("D|")).toList();
+            assertEquals(1, records.size(), records.toString());
+            assertTrue(records.get(0).startsWith("D|" + scheme.refundCode() + "|"), records.get(0));
+            assertTrue(records.get(0).endsWith("|400.00|C"), records.get(0));
+        }
+    }
+
+    @Test
+    @DisplayName("Refunds do not use up the daily limit, and a blocked card is put back afterwards")
+    void refundSideEffects() throws Exception {
+        SimCases.Case c = MC.byId("REF-09");
+        simulator.run(c, inputs(c), "00", "test");
+        assertEquals("ACTIVE", check.first("SELECT status FROM card WHERE pan = ?", c.pan).str("status"));
+        assertEquals(List.of(Channel.POS, Channel.ATM, Channel.ECOM, Channel.NET),
+                Stream.of("DCC-01", "DCC-03", "CNP-01", "NET-01").map(id -> MC.byId(id).device()).toList());
+    }
+
+    @Test
     @DisplayName("Contactless: the log lists the chip tags, and track 2 never shows the full card number")
     void chipLog() throws Exception {
         SimCases.Case c = SimCases.of(Scheme.RUPAY).byId("TAP-01");

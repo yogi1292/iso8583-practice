@@ -20,6 +20,8 @@ final class MessageFactory {
     private static final DateTimeFormatter LOCAL_TIME = DateTimeFormatter.ofPattern("HHmmss");
     private static final DateTimeFormatter LOCAL_DATE = DateTimeFormatter.ofPattern("MMdd");
 
+    static final String CODE_NOT_KNOWN_YET = "000000";
+
     private int stan;
 
     /** 0800 network management. DE 70: 001 sign-on, 002 sign-off, 301 echo test. */
@@ -76,9 +78,47 @@ final class MessageFactory {
         long dccRate = Iso.dccRate4(ccy);
         ISOMsg m = cardTransaction("0100", "000000", "5411", pan, expiry, Iso.toInr(foreignAmount, dccRate), pin);
         abroad(m, ccy);
-        m.set(48, "DCC" + ccy.code() + String.format("%012d", foreignAmount) + Iso.rateField(dccRate)
-                + String.format("%04d", Iso.DCC_MARGIN_BPS));
+        m.set(48, dccDetails(ccy, foreignAmount));
         return m;
+    }
+
+    /** 0200 DCC cash withdrawal: the ATM abroad offered to charge the card in INR, and the customer accepted. */
+    ISOMsg dccCashWithdrawal(String pan, String expiry, Iso.Currency ccy, long foreignAmount, String pin) throws ISOException {
+        ISOMsg m = cardTransaction("0200", "010000", "6011", pan, expiry, Iso.toInr(foreignAmount, Iso.dccRate4(ccy)), pin);
+        abroad(m, ccy);
+        m.set(48, dccDetails(ccy, foreignAmount));
+        return m;
+    }
+
+    private static String dccDetails(Iso.Currency ccy, long foreignAmount) {
+        return "DCC" + ccy.code() + String.format("%012d", foreignAmount) + Iso.rateField(Iso.dccRate4(ccy))
+                + String.format("%04d", Iso.DCC_MARGIN_BPS);
+    }
+
+    /**
+     * A later message about an approved 0100: DE 90 points at it and DE 38
+     * quotes its authorization code, which is filled in once that is known.
+     *
+     * Practice layout: 0220 with DE 25 = 06 completes a pre-authorization,
+     * 0200 with processing code 02 voids a purchase, and 0100 with 20 refunds one.
+     */
+    ISOMsg followUp(String mti, ISOMsg original, String processingCode, long amount) throws ISOException {
+        ISOMsg m = base(mti);
+        for (int field : new int[] {2, 12, 13, 18, 19, 22, 25, 32, 37, 41, 42, 43, 49}) {
+            if (original.hasField(field)) {
+                m.set(field, original.getString(field));
+            }
+        }
+        m.set(3, processingCode);
+        m.set(4, String.format("%012d", amount));
+        m.set(38, CODE_NOT_KNOWN_YET);
+        m.set(90, originalData(original));
+        return m;
+    }
+
+    private static String originalData(ISOMsg original) throws ISOException {
+        return original.getMTI() + original.getString(11) + original.getString(7)
+                + String.format("%011d", Long.parseLong(original.getString(32))) + "00000000000";
     }
 
     private static ISOMsg foreignCurrency(ISOMsg m, Iso.Currency ccy, long foreignAmount) throws ISOException {
@@ -112,8 +152,7 @@ final class MessageFactory {
         }
         Ecom.hideSecurityCode(m, null);
         m.set(39, reason);
-        m.set(90, original.getMTI() + original.getString(11) + original.getString(7)
-                + String.format("%011d", Long.parseLong(original.getString(32))) + "00000000000");
+        m.set(90, originalData(original));
         if (keepAmount != null) {
             m.set(95, String.format("%012d%012dC%08dC%08d", keepAmount, keepAmount, 0, 0));
         }
