@@ -11,25 +11,37 @@ import org.jpos.iso.ISOUtil;
 /** Prints a message field by field: MTI, bitmap, each data element, and optionally the raw bytes. */
 final class MessagePrinter {
 
-    private static final Map<String, String> MTI_NAMES = Map.of(
-            "0100", "Authorization request",
-            "0110", "Authorization response",
-            "0200", "Financial request",
-            "0210", "Financial response",
-            "0400", "Reversal request",
-            "0410", "Reversal response",
-            "0420", "Reversal advice",
-            "0430", "Reversal advice response",
-            "0800", "Network management request",
-            "0810", "Network management response");
+    private static final Map<String, String> MTI_NAMES = Map.ofEntries(
+            Map.entry("0100", "Authorization request"),
+            Map.entry("0110", "Authorization response"),
+            Map.entry("0120", "Authorization advice"),
+            Map.entry("0130", "Authorization advice response"),
+            Map.entry("0200", "Financial request"),
+            Map.entry("0210", "Financial response"),
+            Map.entry("0220", "Financial advice"),
+            Map.entry("0230", "Financial advice response"),
+            Map.entry("0400", "Reversal request"),
+            Map.entry("0410", "Reversal response"),
+            Map.entry("0420", "Reversal advice"),
+            Map.entry("0430", "Reversal advice response"),
+            Map.entry("0800", "Network management request"),
+            Map.entry("0810", "Network management response"));
 
     private MessagePrinter() {
     }
 
     static synchronized void print(String heading, ISOMsg msg, boolean showRaw) {
+        System.out.print(format(heading, msg, showRaw));
+    }
+
+    /** The printed form as text. PAN and CVC2 are masked; the PIN block shows only with the raw bytes. */
+    static String format(String heading, ISOMsg msg, boolean showRaw) {
         try {
             ISOMsg m = (ISOMsg) msg.clone();
             m.setPackager(Iso.PACKAGER);
+            if (De48.of(m).get(De48.CVC2) != null) { // hide it in the raw bytes too
+                De48.of(m).set(De48.CVC2, "***").writeTo(m);
+            }
             byte[] raw = m.pack();
             String mti = m.getMTI();
 
@@ -39,7 +51,7 @@ final class MessagePrinter {
             sb.append("    Bitmap  ").append(bitmap(raw)).append("  -> DEs ").append(fieldList(m)).append('\n');
             for (int i = 2; i <= m.getMaxField(); i++) {
                 if (m.hasField(i)) {
-                    sb.append(String.format("    DE %-3d %-34s %s%n", i, describe(m, i), display(m, i)));
+                    sb.append(String.format("    DE %-3d %-34s %s%n", i, describe(m, i), display(m, i, showRaw)));
                 }
             }
             if (m.hasField(39)) {
@@ -52,9 +64,9 @@ final class MessagePrinter {
                     sb.append("      ").append(line).append('\n');
                 }
             }
-            System.out.print(sb);
+            return sb.toString();
         } catch (ISOException e) {
-            System.out.println(heading + " (could not pack the message: " + e.getMessage() + ")");
+            return heading + " (could not pack the message: " + e.getMessage() + ")\n";
         }
     }
 
@@ -81,12 +93,15 @@ final class MessagePrinter {
         return d.length() > 34 ? d.substring(0, 34) : d;
     }
 
-    private static String display(ISOMsg m, int field) {
+    static String display(ISOMsg m, int field, boolean atTerminal) {
         if (field == 2) {
             return Iso.maskPan(m.getString(2));
         }
         if (field == 10) {
             return "[" + m.getString(10) + "]  (rate " + Iso.rateText(m.getString(10)) + ")";
+        }
+        if (field == 52 && !atTerminal) {
+            return "present, not shown in host logs";
         }
         if (field == 52) {
             return ISOUtil.hexString(m.getBytes(52)) + "  (format 0 PIN block, not encrypted here)";

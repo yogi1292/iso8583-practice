@@ -22,6 +22,7 @@ final class TerminalClient implements AutoCloseable {
     private final NACChannel channel;
     private final BlockingQueue<ISOMsg> inbox = new LinkedBlockingQueue<>();
     private final boolean verbose;
+    private volatile boolean open;
 
     TerminalClient(String host, int port, boolean verbose) {
         this.channel = Iso.clientChannel(host, port);
@@ -30,6 +31,7 @@ final class TerminalClient implements AutoCloseable {
 
     void connect() throws IOException {
         channel.connect();
+        open = true;
         Thread reader = new Thread(this::readLoop, "terminal-reader");
         reader.setDaemon(true);
         reader.start();
@@ -42,9 +44,14 @@ final class TerminalClient implements AutoCloseable {
             }
         } catch (IOException | ISOException e) {
             // the connection closed
+            open = false;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
+    }
+
+    boolean isOpen() {
+        return open;
     }
 
     /** Sends a request and waits up to timeoutMs for its response. Returns null on timeout. */
@@ -58,7 +65,13 @@ final class TerminalClient implements AutoCloseable {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (true) {
             long left = deadline - System.currentTimeMillis();
-            ISOMsg m = left > 0 ? inbox.poll(left, TimeUnit.MILLISECONDS) : null;
+            ISOMsg m = left > 0 ? inbox.poll(Math.min(left, 200), TimeUnit.MILLISECONDS) : null;
+            if (m == null && left > 0) {
+                if (!open && inbox.isEmpty()) {
+                    throw new IOException("the other side closed the connection");
+                }
+                continue;
+            }
             if (m == null) {
                 if (verbose) {
                     System.out.println("\n!!! No response within " + timeoutMs + " ms");
@@ -80,6 +93,7 @@ final class TerminalClient implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
+        open = false;
         channel.disconnect();
     }
 }

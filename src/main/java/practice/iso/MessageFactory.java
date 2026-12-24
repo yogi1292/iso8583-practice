@@ -91,7 +91,7 @@ final class MessageFactory {
     }
 
     /** DE 19 acquiring institution country and DE 43 merchant location for a merchant abroad. */
-    private static void abroad(ISOMsg m, Iso.Currency ccy) throws ISOException {
+    static void abroad(ISOMsg m, Iso.Currency ccy) throws ISOException {
         m.set(19, ccy.country());
         m.set(43, String.format("%-25s%-13s%2s", "PRACTICE STORE", ccy.city(), ccy.countryAlpha()));
     }
@@ -109,6 +109,9 @@ final class MessageFactory {
             if (original.hasField(field)) {
                 m.set(field, original.getString(field));
             }
+        }
+        if (De48.of(m).get(De48.CVC2) != null) {
+            De48.of(m).remove(De48.CVC2).writeTo(m);
         }
         m.set(39, reason);
         m.set(90, original.getMTI() + original.getString(11) + original.getString(7)

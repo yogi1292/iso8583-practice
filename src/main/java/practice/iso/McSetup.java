@@ -1,0 +1,55 @@
+package practice.iso;
+
+import java.sql.SQLException;
+
+/**
+ * Creates the tables and loads the reference data and test cards.
+ *
+ * Run: setup-db.cmd          create everything if it is not there yet
+ *      setup-db.cmd reset    drop this project's tables first, losing all transactions
+ */
+public final class McSetup {
+
+    private McSetup() {
+    }
+
+    static void create(Db db) throws Exception {
+        db.runScript("/db/V1__phase1.sql");
+        McCards.load(db);
+        update(db);
+    }
+
+    /** Adds whatever a newer version needs. Existing data is kept. Returns true when something was added. */
+    static boolean update(Db db) throws Exception {
+        if (db.hasTable("test_run")) {
+            return false;
+        }
+        db.runScript("/db/V2__simulator.sql");
+        McCards.load(db, SimCases.CARDS, SimCases.FIRST_CARD_ID);
+        return true;
+    }
+
+    public static void main(String[] args) throws Exception {
+        try (Db db = Db.open()) {
+            System.out.println("Connected to " + db.description());
+            if (args.length > 0 && "reset".equalsIgnoreCase(args[0])) {
+                System.out.println("Dropped " + db.dropTables() + " tables.");
+            }
+            if (db.hasTables()) {
+                if (update(db)) {
+                    System.out.println("Updated the existing tables for the web simulator. Your data was kept.");
+                }
+                System.out.println("The tables already exist. Use \"setup-db reset\" to start again with a clean set.");
+            } else {
+                create(db);
+                System.out.println("Tables created, reference data and test cards loaded.");
+            }
+            for (String table : new String[] {"currency", "fx_rate", "bin_range", "card", "card_limit", "network_txn", "auth_txn"}) {
+                System.out.printf("  %-12s %d rows%n", table, db.first("SELECT COUNT(*) AS n FROM " + table).num("n"));
+            }
+        } catch (SQLException e) {
+            System.out.println("Database problem: " + e.getMessage());
+            System.out.println("If a previous setup stopped halfway, run \"setup-db reset\".");
+        }
+    }
+}

@@ -4,6 +4,8 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.file.Paths;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.jpos.iso.ISOException;
 import org.jpos.iso.ISOMsg;
@@ -11,7 +13,7 @@ import org.jpos.iso.channel.NACChannel;
 
 /**
  * The issuer host: listens on a TCP port, receives ISO 8583 requests, asks the
- * AuthEngine for a decision and sends the response back.
+ * issuer logic for a decision and sends the response back.
  *
  * Each terminal connection must sign on (0800, DE 70 = 001) before it can send
  * transactions; until then the host answers 91.
@@ -20,7 +22,8 @@ import org.jpos.iso.channel.NACChannel;
  */
 public final class IssuerHost implements AutoCloseable {
 
-    private final AuthEngine engine;
+    private final Issuer engine;
+    private final Set<NACChannel> sessions = ConcurrentHashMap.newKeySet();
     private final boolean verbose;
     private ServerSocket server;
     private volatile boolean running;
@@ -29,13 +32,14 @@ public final class IssuerHost implements AutoCloseable {
         this(new AuthEngine(CardStore.withTestCards(), Paths.get("output")), verbose);
     }
 
-    IssuerHost(AuthEngine engine, boolean verbose) {
+    IssuerHost(Issuer engine, boolean verbose) {
         this.engine = engine;
         this.verbose = verbose;
     }
 
+    /** The in-memory engine; only valid when this host was started with one. */
     AuthEngine engine() {
-        return engine;
+        return (AuthEngine) engine;
     }
 
     /** Starts listening and returns the port in use (pass 0 to pick a free port). */
@@ -69,6 +73,7 @@ public final class IssuerHost implements AutoCloseable {
 
     private void serve(NACChannel channel) {
         boolean signedOn = false;
+        sessions.add(channel);
         try {
             while (running) {
                 ISOMsg req = channel.receive();
@@ -105,6 +110,7 @@ public final class IssuerHost implements AutoCloseable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            sessions.remove(channel);
             try {
                 channel.disconnect();
             } catch (IOException ignored) {
@@ -124,6 +130,9 @@ public final class IssuerHost implements AutoCloseable {
         running = false;
         if (server != null) {
             server.close();
+        }
+        for (NACChannel channel : sessions) {
+            channel.disconnect();
         }
     }
 

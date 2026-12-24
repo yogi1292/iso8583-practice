@@ -1,0 +1,5 @@
+# Copy this file to config/db.properties and fill in your own password.
+# config/db.properties is ignored by git: never commit a real password.
+db.url=jdbc:oracle:thin:@//localhost:1521/XEPDB1
+db.user=mastauth
+db.password=CHANGE_ME

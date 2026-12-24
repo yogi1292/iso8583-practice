@@ -1,0 +1,496 @@
+package practice.iso;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+
+import org.jpos.iso.ISOException;
+import org.jpos.iso.ISOMsg;
+
+import practice.iso.FieldRules.Check;
+import practice.iso.SimCases.Case;
+import practice.iso.SimCases.Scenario;
+
+/**
+ * Runs test cases for the web simulator. It starts its own network and issuer
+ * inside this program, so no other window is needed, and it can stop the
+ * issuer for the stand-in tests.
+ *
+ * Before each test the simulator's own cards go back to their opening
+ * balances. Other cards and accounts in the database are never changed.
+ */
+final class Simulator implements AutoCloseable {
+
+    /** What the person typed on the screen. */
+    record Inputs(String pan, String expiry, String cvc2, String pin, long amount, String currency) {
+    }
+
+    private record Messages(List<ISOMsg> before, ISOMsg main) {
+    }
+
+    static final String TERMINAL_ID = "WEBSIM01";
+    private static final long TERMINAL_TIMEOUT_MS = 12_000;
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
+
+    private final Callable<Db> databases;
+    private final Path output;
+    private final long slowDelayMs;
+    private final Db db;
+    private final Db networkDb;
+    private final McNetwork network;
+    private final TerminalClient terminal;
+    private final McMessages messages = new McMessages();
+    private final McMessages previews = new McMessages();
+
+    private Db issuerDb;
+    private IssuerHost issuer;
+    private int issuerPort;
+    private boolean signedOn;
+
+    Simulator(Callable<Db> databases, Path output, long issuerTimeoutMs, long slowDelayMs) throws Exception {
+        this.databases = databases;
+        this.output = output;
+        this.slowDelayMs = slowDelayMs;
+        db = databases.call();
+        McSetup.update(db);
+        networkDb = databases.call();
+        startIssuer();
+        network = new McNetwork(networkDb, "localhost", issuerPort, issuerTimeoutMs, 400, false);
+        terminal = new TerminalClient("localhost", network.start(0), false);
+        terminal.connect();
+    }
+
+    // ---------------------------------------------------------------- controls
+
+    synchronized Map<String, Object> state() throws SQLException {
+        db.ready();
+        Map<String, Object> last = new LinkedHashMap<>();
+        for (Db.Row r : db.query("SELECT test_id, result FROM test_run WHERE run_id IN (SELECT MAX(run_id) FROM test_run GROUP BY test_id)")) {
+            last.put(r.str("test_id"), r.str("result"));
+        }
+        db.commit();
+        List<Object> tests = new ArrayList<>();
+        for (Case c : SimCases.ALL) {
+            Map<String, Object> t = new LinkedHashMap<>();
+            t.put("id", c.id);
+            t.put("channel", c.channel.name());
+            t.put("title", c.title);
+            t.put("description", c.description);
+            t.put("pan", c.pan);
+            t.put("expiry", c.expiry);
+            t.put("cvc2", c.cvc2);
+            t.put("pin", c.pin);
+            t.put("amount", Db.amount(c.amount).toPlainString());
+            t.put("currency", c.currency);
+            t.put("expectedCode", c.code);
+            t.put("custom", c.custom);
+            t.put("last", last.get(c.id));
+            tests.add(t);
+        }
+        Map<String, Object> state = status();
+        state.put("database", db.description().replaceAll(" \\(.*", ""));
+        state.put("tests", tests);
+        return state;
+    }
+
+    private Map<String, Object> status() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("signedOn", signedOn);
+        m.put("issuerUp", issuer != null);
+        return m;
+    }
+
+    /** Sign-on 001, sign-off 002, echo test 301. */
+    synchronized Map<String, Object> networkMessage(String code) throws Exception {
+        ISOMsg req = messages.network(code);
+        LocalDateTime started = LocalDateTime.now();
+        StringBuilder log = new StringBuilder();
+        ISOMsg resp = exchange(req, "", log);
+        List<Check> checks = FieldRules.compare(req, resp, SimCases.By.NETWORK, "00", null, false);
+        if (resp != null && "00".equals(resp.getString(39)) && !code.equals("301")) {
+            signedOn = code.equals("001");
+        }
+        Map<String, Object> result = result(checks, resp, started, log);
+        result.put("title", code.equals("001") ? "Sign-on" : code.equals("002") ? "Sign-off" : "Echo test");
+        return result;
+    }
+
+    synchronized Map<String, Object> issuer(boolean up) throws Exception {
+        if (up && issuer == null) {
+            startIssuer();
+            waitForLink();
+        } else if (!up && issuer != null) {
+            stopIssuer();
+        }
+        return status();
+    }
+
+    private void startIssuer() throws Exception {
+        issuerDb = databases.call();
+        DbIssuer engine = new DbIssuer(issuerDb);
+        engine.setSlowResponse(777_00, slowDelayMs);
+        issuer = new IssuerHost(engine, false);
+        issuerPort = issuer.start(issuerPort);
+    }
+
+    private void stopIssuer() throws Exception {
+        issuer.close();
+        issuer = null;
+        issuerDb.close();
+        long deadline = System.currentTimeMillis() + 3_000;
+        while (network.issuerUp() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+    }
+
+    private void waitForLink() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!network.issuerUp() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+    }
+
+    // ---------------------------------------------------------------- test cases
+
+    /** The message that would be sent and what is expected back, without sending anything. */
+    List<Check> preview(Case c, Inputs in, String expectedCode) throws ISOException {
+        return FieldRules.compare(build(c, in, previews).main(), null, c.by, expectedCode, c.cvc2Result, true);
+    }
+
+    synchronized Map<String, Object> run(Case c, Inputs in, String expectedCode) throws Exception {
+        db.ready();
+        resetCards();
+        long lastNetworkId = maxId("network_txn", "network_txn_id");
+        long lastAuthId = maxId("auth_txn", "auth_id");
+        LocalDateTime started = LocalDateTime.now();
+        StringBuilder log = new StringBuilder(c.id + "  " + c.title + "\n" + c.description + "\nStarted " + started.format(TIME) + "\n");
+        Messages m = build(c, in, messages);
+
+        boolean stopped = c.scenario == Scenario.ISSUER_DOWN && issuer != null;
+        ISOMsg resp;
+        try {
+            if (stopped) {
+                stopIssuer();
+                log.append("\nIssuer stopped for this test.\n");
+            }
+            int step = 1;
+            for (ISOMsg before : m.before()) {
+                exchange(before, " (step " + step++ + ", before the test message)", log);
+            }
+            resp = exchange(m.main(), "", log);
+        } finally {
+            if (stopped) {
+                startIssuer();
+                waitForLink();
+                log.append("\nIssuer started again.\n");
+            }
+        }
+
+        List<Check> checks = new ArrayList<>(FieldRules.compare(m.main(), resp, c.by, expectedCode, c.cvc2Result, false));
+        boolean standIn = c.scenario == Scenario.ISSUER_DOWN || c.scenario == Scenario.ISSUER_SLOW;
+        if (standIn) {
+            boolean delivered = waitForAdvice(lastNetworkId);
+            checks.add(value("Advice", "0120 / 0220 advice to the issuer", "delivered", delivered ? "delivered" : "still waiting or never sent"));
+        }
+        List<Db.Row> networkRows = db.query("SELECT * FROM network_txn WHERE network_txn_id > ? AND terminal_id = ? ORDER BY network_txn_id",
+                lastNetworkId, TERMINAL_ID);
+        List<Db.Row> authRows = db.query("SELECT * FROM auth_txn WHERE auth_id > ? AND terminal_id = ? ORDER BY auth_id", lastAuthId, TERMINAL_ID);
+        List<Db.Row> outgoing = networkRows.stream().filter(r -> r.str("mti").equals("0100") && "APPROVED".equals(r.str("status"))
+                && r.minor("txn_amount") > r.minor("reversed_amount")).toList();
+        if (!c.custom) {
+            databaseChecks(c, in, checks, networkRows, outgoing.size());
+        }
+        appendReasons(log, networkRows, authRows);
+
+        Map<String, Object> result = result(checks, resp, started, log);
+        result.put("id", c.id);
+        result.put("title", c.title);
+        writeFiles(c, started, checks, networkRows, authRows, outgoing, log, result);
+        save(c, started, checks, resp, result);
+        result.put("log", log.toString());
+        result.putAll(status());
+        return result;
+    }
+
+    private Messages build(Case c, Inputs in, McMessages from) throws ISOException {
+        List<ISOMsg> before = new ArrayList<>();
+        ISOMsg main = switch (c.scenario) {
+            case BALANCE -> from.atmBalance(in.pan(), in.expiry(), in.pin().isEmpty() ? null : in.pin());
+            case PIN_LOCK -> {
+                before.add(request(c, in, from, in.amount()));
+                before.add(request(c, in, from, in.amount()));
+                yield request(c, in, from, in.amount());
+            }
+            case DAILY_LIMIT -> {
+                before.add(request(c, in, from, 10_000_00));
+                before.add(request(c, in, from, 10_000_00));
+                yield request(c, in, from, in.amount());
+            }
+            case DUPLICATE -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                before.add(original);
+                yield (ISOMsg) original.clone();
+            }
+            case REVERSAL, PARTIAL_REVERSAL -> {
+                ISOMsg original = request(c, in, from, in.amount());
+                before.add(original);
+                yield from.reversal(original, c.scenario == Scenario.REVERSAL ? null : (Long) c.keep, "17");
+            }
+            case UNKNOWN_REVERSAL -> from.reversal(request(c, in, from, in.amount()), null, "17");
+            case TAMPERED -> {
+                ISOMsg m = request(c, in, from, in.amount());
+                m.set(4, String.format("%012d", 9_000_00));
+                yield m;
+            }
+            default -> request(c, in, from, in.amount());
+        };
+        main.set(41, TERMINAL_ID);
+        return new Messages(before, main);
+    }
+
+    private static ISOMsg request(Case c, Inputs in, McMessages from, long amount) throws ISOException {
+        Iso.Currency ccy = Iso.currency(in.currency());
+        String pin = in.pin().isEmpty() ? null : in.pin();
+        ISOMsg m = switch (c.channel) {
+            case POS -> from.pos(in.pan(), in.expiry(), amount, ccy, pin);
+            case ATM -> from.atm(in.pan(), in.expiry(), amount, ccy, pin);
+            case ECOM -> from.ecom(in.pan(), in.expiry(), amount, ccy, in.cvc2(), c.authenticated);
+        };
+        if (in.currency().equals("JPY")) {
+            m.set(49, "392"); // on purpose not in the currency table
+        }
+        if (c.channel == Channel.ECOM && in.cvc2().isEmpty()) {
+            De48.of(m).remove(De48.CVC2).writeTo(m);
+        }
+        m.set(41, TERMINAL_ID);
+        return m;
+    }
+
+    private ISOMsg exchange(ISOMsg req, String label, StringBuilder log) throws IOException, ISOException, InterruptedException {
+        long start = System.nanoTime();
+        log.append(MessagePrinter.format(LocalDateTime.now().format(TIME) + "  >>> SENT" + label, req, false));
+        ISOMsg resp = terminal.send(req, TERMINAL_TIMEOUT_MS);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        log.append(resp == null ? "\nNo response within " + TERMINAL_TIMEOUT_MS + " ms\n"
+                : MessagePrinter.format(LocalDateTime.now().format(TIME) + "  <<< RECEIVED after " + ms + " ms", resp, false));
+        return resp;
+    }
+
+    // ---------------------------------------------------------------- database
+
+    private void resetCards() throws SQLException {
+        long id = SimCases.FIRST_CARD_ID;
+        for (McCards.TestCard c : SimCases.CARDS) {
+            db.update("UPDATE account SET ledger_balance = ?, hold_balance = 0 WHERE account_id = ?", Db.amount(c.balance()), id);
+            db.update("UPDATE auth_hold SET status = 'RELEASED', released_at = ? WHERE account_id = ? AND status = 'OPEN'", LocalDateTime.now(), id);
+            db.update("UPDATE card SET wrong_pin_tries = 0, limits_reset_at = ? WHERE card_id = ?", LocalDateTime.now(), id);
+            id++;
+        }
+        db.commit();
+    }
+
+    private long maxId(String table, String column) throws SQLException {
+        long id = db.first("SELECT COALESCE(MAX(" + column + "), 0) AS n FROM " + table).num("n");
+        db.commit();
+        return id;
+    }
+
+    private boolean waitForAdvice(long lastNetworkId) throws Exception {
+        long deadline = System.currentTimeMillis() + slowDelayMs + 6_000;
+        while (System.currentTimeMillis() < deadline) {
+            Db.Row r = db.first("SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN s.status = 'DELIVERED' THEN 1 ELSE 0 END), 0) AS done"
+                    + " FROM saf_queue s JOIN network_txn n ON n.network_txn_id = s.network_txn_id WHERE n.network_txn_id > ? AND n.terminal_id = ?",
+                    lastNetworkId, TERMINAL_ID);
+            db.commit();
+            if (r.num("total") == 0) {
+                return false;
+            }
+            if (r.num("done") == r.num("total")) {
+                return true;
+            }
+            Thread.sleep(50);
+        }
+        return false;
+    }
+
+    private void databaseChecks(Case c, Inputs in, List<Check> checks, List<Db.Row> networkRows, int outgoing) throws SQLException {
+        String by = networkRows.isEmpty() ? "nobody" : networkRows.get(networkRows.size() - 1).str("responded_by");
+        checks.add(value("Answered by", "Who made the decision", c.by == SimCases.By.STAND_IN ? "STIP" : c.by.name(), by));
+        if (c.ledger != null) {
+            Db.Row a = db.first("SELECT a.ledger_balance, a.hold_balance FROM account a JOIN card c ON c.account_id = a.account_id WHERE c.pan = ?", in.pan());
+            checks.add(value("Ledger", "Account ledger balance (INR)", Iso.inr(c.ledger), a == null ? "no such account" : Iso.inr(a.minor("ledger_balance"))));
+            checks.add(value("Hold", "Amount on hold (INR)", Iso.inr(c.hold), a == null ? "no such account" : Iso.inr(a.minor("hold_balance"))));
+        }
+        checks.add(value("Outgoing", "Records for the outgoing file", String.valueOf(c.outgoing), String.valueOf(outgoing)));
+        db.commit();
+    }
+
+    private static Check value(String field, String name, String expected, String actual) {
+        boolean ok = expected.equals(actual);
+        return new Check(field, name, null, expected, actual, ok ? "PASS" : "FAIL",
+                ok ? "checked in the database" : "Expected " + expected + " but found " + actual + ".");
+    }
+
+    private void save(Case c, LocalDateTime started, List<Check> checks, ISOMsg resp, Map<String, Object> result) throws SQLException {
+        long runId = db.insert("test_run", "run_id", "test_id", c.id, "channel", c.channel.name(), "title", c.title, "started_at", started,
+                "result", result.get("result"), "checks_passed", result.get("passed"), "checks_total", result.get("total"),
+                "response_code", resp == null ? null : resp.getString(39), "output_folder", result.get("folder"));
+        int n = 1;
+        for (Check k : checks) {
+            db.insert("test_check", null, "run_id", runId, "check_no", n++, "field_name", k.field() + " " + k.name(),
+                    "expected", cut(k.expected()), "actual", cut(k.actual()), "result", k.result());
+        }
+        db.commit();
+    }
+
+    private static String cut(String s) {
+        return s == null || s.length() <= 400 ? s : s.substring(0, 400);
+    }
+
+    // ---------------------------------------------------------------- results and files
+
+    private static Map<String, Object> result(List<Check> checks, ISOMsg resp, LocalDateTime started, StringBuilder log) {
+        long failed = checks.stream().filter(k -> k.result().equals("FAIL")).count();
+        long passed = checks.stream().filter(k -> k.result().equals("PASS")).count();
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("result", failed == 0 ? "PASS" : "FAIL");
+        m.put("passed", passed);
+        m.put("total", passed + failed);
+        m.put("responseCode", resp == null ? null : resp.getString(39) + " " + Iso.describeCode(resp.getString(39)));
+        m.put("ms", java.time.Duration.between(started, LocalDateTime.now()).toMillis());
+        m.put("checks", checks.stream().map(Check::json).toList());
+        m.put("log", log.toString());
+        return m;
+    }
+
+    private static void appendReasons(StringBuilder log, List<Db.Row> networkRows, List<Db.Row> authRows) {
+        log.append("\nWhat the network recorded\n");
+        for (Db.Row r : networkRows) {
+            log.append("    ").append(r.str("mti")).append(" STAN ").append(r.str("stan")).append(": ").append(r.str("response_code"))
+                    .append(" by ").append(r.str("responded_by")).append(" - ").append(r.str("reason")).append('\n');
+        }
+        log.append("What the issuer recorded\n");
+        if (authRows.isEmpty()) {
+            log.append("    nothing: the request never reached it\n");
+        }
+        for (Db.Row r : authRows) {
+            log.append("    ").append(r.str("mti")).append(" STAN ").append(r.str("stan")).append(": ").append(r.str("response_code"))
+                    .append(" by ").append(r.str("responded_by")).append(" - ").append(r.str("reason")).append('\n');
+        }
+    }
+
+    private void writeFiles(Case c, LocalDateTime started, List<Check> checks, List<Db.Row> networkRows, List<Db.Row> authRows,
+            List<Db.Row> outgoing, StringBuilder log, Map<String, Object> result) throws IOException {
+        String folder = started.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS")) + "_" + c.id;
+        Path dir = Files.createDirectories(output.resolve(folder));
+        List<String> files = new ArrayList<>();
+
+        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        if (outgoing.isEmpty()) {
+            result.put("outgoingNote", c.channel == Channel.ATM ? "No outgoing file: ATM is a single message, so it is never presented."
+                    : "No outgoing file: there is no approved amount left to present.");
+        } else {
+            String name = "MC_OUTGOING_" + date + ".txt";
+            Files.write(dir.resolve(name), outgoingFile(outgoing), StandardCharsets.UTF_8);
+            files.add(name);
+        }
+        Files.write(dir.resolve("AUTHLOG_" + date + ".csv"), authLog(networkRows, authRows), StandardCharsets.UTF_8);
+        files.add("AUTHLOG_" + date + ".csv");
+
+        List<String> compared = new ArrayList<>(List.of("field,name,sent,expected,actual,result,note"));
+        for (Check k : checks) {
+            compared.add(csv(k.field(), k.name(), k.sent(), k.expected(), k.actual(), k.result(), k.note()));
+        }
+        Files.write(dir.resolve("comparison.csv"), compared, StandardCharsets.UTF_8);
+        files.add("comparison.csv");
+
+        log.append("\nResult: ").append(result.get("result")).append(", ").append(result.get("passed")).append(" of ").append(result.get("total"))
+                .append(" checks passed\n");
+        for (Check k : checks) {
+            if (k.result().equals("FAIL")) {
+                log.append("    FAIL ").append(k.field()).append(" ").append(k.name()).append(": ").append(k.note()).append('\n');
+            }
+        }
+        Files.writeString(dir.resolve("messages.log"), log.toString(), StandardCharsets.UTF_8);
+        files.add("messages.log");
+        result.put("folder", folder);
+        result.put("path", dir.toAbsolutePath().normalize().toString());
+        result.put("files", files);
+        System.out.println(log);
+        System.out.println("Files: " + dir.toAbsolutePath().normalize());
+    }
+
+    /** What the acquirer would present to the network: amounts in the transaction currency only. A practice layout, not real IPM. */
+    private static List<String> outgoingFile(List<Db.Row> rows) {
+        List<String> lines = new ArrayList<>();
+        lines.add("H|MASTERCARD-STYLE OUTGOING (practice layout)|ACQUIRER=" + MessageFactory.ACQUIRER_ID + "|BUSINESS_DATE=" + LocalDate.now());
+        lines.add("# D|TXN_CODE|ARN|PAN|AUTH_CODE|RRN|NETWORK_REF|CHANNEL|MCC|MERCHANT|ACQ_COUNTRY|TXN_CCY|TXN_AMOUNT");
+        long total = 0;
+        for (Db.Row r : rows) {
+            long amount = r.minor("txn_amount") - r.minor("reversed_amount");
+            total += amount;
+            lines.add(String.join("|", "D", "1240-200", SchemeFiles.arn(LocalDate.now(), r.num("network_txn_id")), r.str("pan_masked"), r.str("auth_code"),
+                    r.str("rrn"), r.str("network_ref"), r.str("channel"), r.str("mcc"), r.str("merchant_name"), r.str("acquirer_country"),
+                    r.str("txn_currency"), Db.amount(amount).toPlainString()));
+        }
+        lines.add("T|DETAIL_RECORDS=" + rows.size() + "|HASH_TOTAL=" + Db.amount(total).toPlainString());
+        return lines;
+    }
+
+    private static List<String> authLog(List<Db.Row> networkRows, List<Db.Row> authRows) {
+        List<String> lines = new ArrayList<>(List.of("log,mti,channel,stan,rrn,network_ref,pan,txn_currency,txn_amount,billing_amount,"
+                + "response_code,auth_code,responded_by,status,reason"));
+        for (Db.Row r : networkRows) {
+            lines.add(authLine("NETWORK", r));
+        }
+        for (Db.Row r : authRows) {
+            lines.add(authLine("ISSUER", r));
+        }
+        return lines;
+    }
+
+    private static String authLine(String source, Db.Row r) {
+        return csv(source, r.str("mti"), r.str("channel"), r.str("stan"), r.str("rrn"), r.str("network_ref"), r.str("pan_masked"), r.str("txn_currency"),
+                Db.amount(r.minor("txn_amount")).toPlainString(), Db.amount(r.minor("billing_amount")).toPlainString(), r.str("response_code"),
+                r.str("auth_code"), r.str("responded_by"), r.str("status"), r.str("reason"));
+    }
+
+    private static String csv(String... values) {
+        List<String> out = new ArrayList<>();
+        for (String v : values) {
+            out.add(v == null ? "" : v.matches("[^\",\\n]*") ? v : "\"" + v.replace("\"", "\"\"") + "\"");
+        }
+        return String.join(",", out);
+    }
+
+    /** One of the files a run wrote, or null when there is no such file. */
+    Path file(String folder, String name) {
+        if (!folder.matches("[0-9]{8}-[0-9]{6}-[0-9]{3}_[A-Z]+-[A-Z0-9]+") || !name.matches("[A-Za-z0-9_]+\\.(txt|csv|log)")) {
+            return null;
+        }
+        Path p = output.resolve(folder).resolve(name);
+        return Files.isRegularFile(p) ? p : null;
+    }
+
+    @Override
+    public void close() throws Exception {
+        terminal.close();
+        network.close();
+        if (issuer != null) {
+            issuer.close();
+            issuerDb.close();
+        }
+        networkDb.close();
+        db.close();
+    }
+}

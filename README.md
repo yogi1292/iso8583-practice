@@ -10,6 +10,60 @@ Every message is printed field by field.
 
 It is a learning tool, not a copy of Visa VTS or Mastercard MTF. Those are licensed tools for network members. This one follows the same ideas so you can practise the test thinking and talk about it in interviews.
 
+## Two ways to use it
+
+| | Original simulator | Mastercard-style flow (new) |
+|---|---|---|
+| What it shows | A terminal talking straight to an issuer, for all four schemes | A terminal, a card network and an issuer, for POS, ATM and ECOM |
+| Data | In memory, resets on restart | Database (Oracle or H2), kept between runs |
+| Start with | `run-host.cmd`, `run-terminal.cmd` | `run-simulator.cmd` for the web page, or `setup-db.cmd` and the three `run-mc-*.cmd` files for separate windows |
+
+## Web simulator
+
+```
+run-simulator.cmd
+```
+
+This opens http://localhost:8090 in your browser. It needs no other window, because it runs its own network and issuer. Only this computer can open it.
+
+1. Click **Sign on**. Until then the network answers 91.
+2. Choose **POS**, **ATM** or **ECOM**, then a test case on the left. You see its description, the data elements to be sent and what is expected back.
+3. Change the card number, expiry, CVC2, PIN, amount or currency if you like, then **Submit**.
+4. Each received data element is green when it matches and red when it does not, with the reason. Stand-in, balances, holds and outgoing records are checked in the database too.
+5. **Run all** runs every test case for that channel.
+
+Each run writes a folder in `output/simulator` with `messages.log`, `comparison.csv`, `AUTHLOG_<date>.csv` and, when there is something to present, `MC_OUTGOING_<date>.txt`. The outgoing file uses a simple practice layout, not the real IPM format. Results are also kept in the `test_run` and `test_check` tables.
+
+The simulator has its own test cards. They go back to their opening balances before each test, and no other card is changed. It updates an older database by itself and keeps your data. Never type a real card number.
+
+## Mastercard-style flow, phase 1
+
+A practice network sits between the acquirer and the issuer. It looks up the BIN, converts foreign currency, stands in when the issuer is down or slower than 7 seconds, and later sends the issuer the 0120 advices it missed. Phases 2 to 4 (clearing, posting and reconciliation, disputes) are planned. The design is in `docs/Mastercard-Flow-Design-and-Phases.docx`.
+
+This is not Mastercard software and is not suitable for certification. Rates, fees and field layouts are simplified.
+
+**1. Choose a database.** With no settings, a local H2 database is created in the `data` folder. For Oracle, copy `config/db.properties.example` to `config/db.properties` and type your own password in it. Git ignores that file.
+
+**2. Create the tables and test cards:**
+
+```
+setup-db.cmd
+```
+
+`setup-db.cmd reset` drops only this project's tables and starts again, which deletes all its transactions.
+
+**3. Start each of these in its own window, in this order:**
+
+```
+run-mc-issuer.cmd
+run-mc-network.cmd
+run-mc-terminal.cmd
+```
+
+These use ports 8583 and 8600. Stop `run-host.cmd` first, because it also uses 8583. This flow has its own test cards: option C in the terminal lists them.
+
+**To see stand-in:** stop the issuer window, make a small POS purchase and type `-` for the PIN, then start the issuer again and watch the advice arrive.
+
 ## Requirements
 
 - Java 17 or later (tested with Java 24)
@@ -41,9 +95,11 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 26 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 99 JUnit tests. Each test starts fresh programs on free ports, connects a terminal, signs on, and checks one scenario end to end over TCP. The Mastercard-style tests use their own in-memory database and never touch yours. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
+- `McPhase1Test`: POS, ATM and ECOM through the network, stand-in, advices, reversals and the database
+- `SimulatorTest`: every test case on the web page, plus mismatches, files and database updates
 
 ## Test cards
 
@@ -296,8 +352,31 @@ src/main/java/practice/iso/
   TerminalClient.java  Connection, response matching, late-response handling
   MessageFactory.java  Builds 0800, 0100, 0200, international, DCC and 0420 messages
   MessagePrinter.java  Prints MTI, bitmap and every data element
+  Issuer.java          What an issuer host needs from its decision logic
+  McNetwork.java       Practice network: routing, conversion, stand-in, store and forward
+  DbIssuer.java        Database-backed issuer decisions
+  McTerminal.java      POS, ATM and ECOM menu
+  McMessages.java      Builds POS, ATM and ECOM requests
+  McCards.java         Test cards for the Mastercard-style flow
+  McIssuer.java        Starts the database-backed issuer
+  McSetup.java         Creates and resets the tables
+  Db.java              Database access
+  De48.java            DE 48 subelements
+  PracticeHsm.java     PIN, CVC2 and 3-D Secure checks
+  Channel.java         POS, ATM or ECOM
+  SimWeb.java          Web server for the simulator page
+  Simulator.java       Runs a test case, checks the database and writes the files
+  SimCases.java        The web test cases and their cards
+  FieldRules.java      Expected value for each data element, and the comparison
+  Json.java            JSON output for the page
   Iso.java             Packager, channel, currencies, fees, response code names
+src/main/resources/db/
+  V1__phase1.sql       Tables and reference data
+  V2__simulator.sql    Test results for the web simulator
+src/main/resources/web/
+  index.html           The simulator page
 src/test/java/practice/iso/
+  McPhase1Test.java               19 POS, ATM, ECOM and stand-in scenarios
   IssuerScenariosTest.java        15 domestic scenarios
   InternationalAndFilesTest.java  11 international, DCC and file scenarios
 ```

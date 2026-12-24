@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Card Simulator</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/* Same look as PlannerX HR: orange-to-blue gradient, frosted panels, Inter, orange primary buttons. */
+:root {
+  --ink: #111827; --muted: #4b5563; --line: #e5e7eb; --surface: rgba(255,255,255,.88);
+  --orange: #f97316; --orange-dark: #ea580c; --green: #15803d; --green-bg: #dcfce7; --red: #b91c1c; --red-bg: #fee2e2;
+  --mono: ui-monospace, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { background: #3b82f6; }
+body { margin: 0; min-height: 100vh; font: 14px/1.5 Inter, system-ui, sans-serif; color: var(--ink); background: linear-gradient(to right, #fb923c, #3b82f6) fixed; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+:focus-visible { outline: 2px solid #1d4ed8; outline-offset: 2px; }
+.wrap { max-width: 1480px; margin: 0 auto; padding: 0 20px 32px; }
+header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; justify-content: space-between; padding: 18px 0; color: #fff; }
+h1 { margin: 0; font-size: 28px; letter-spacing: -.02em; line-height: 1.2; }
+header p { margin: 2px 0 0; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.btn { color: var(--ink); border: 0; border-radius: 12px; padding: 9px 16px; font-weight: 600; background: rgba(255,255,255,.8); }
+.btn:hover:not(:disabled) { background: #fff; }
+.btn.primary { background: var(--orange); color: #fff; }
+.btn.primary:hover:not(:disabled) { background: var(--orange-dark); }
+.btn.small { padding: 5px 11px; border-radius: 9px; font-size: 13px; background: #fff; border: 1px solid #d1d5db; }
+.pill { display: inline-flex; align-items: center; gap: 7px; border-radius: 99px; padding: 7px 13px; font-weight: 600; background: rgba(255,255,255,.92); color: var(--ink); }
+.pill::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
+.pill.on::before { background: #16a34a; }
+.layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 18px; align-items: start; }
+.panel { background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.35); border-radius: 24px; box-shadow: 0 20px 40px rgba(0,0,0,.18); backdrop-filter: blur(20px); padding: 14px; }
+.card { background: var(--surface); border-radius: 16px; padding: 16px 18px; }
+.card + .card { margin-top: 12px; }
+
+/* Test list */
+aside { position: sticky; top: 14px; }
+.channels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+.channels button { border: 0; border-radius: 12px; padding: 9px 4px; font-weight: 700; background: rgba(255,255,255,.55); }
+.channels button[aria-pressed="true"] { background: #fff; box-shadow: inset 0 -3px 0 var(--orange); }
+.channels small { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
+.list { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 250px); min-height: 200px; overflow-y: auto; border-radius: 16px; background: var(--surface); }
+.list button { width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: none; padding: 9px 12px; display: grid; grid-template-columns: 68px 1fr auto; gap: 8px; align-items: baseline; }
+.list button:hover { background: #fff; }
+.list button[aria-current="true"] { background: #ffedd5; }
+.list .id { font: 600 12px var(--mono); color: var(--muted); }
+.tag { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 2px 7px; }
+.tag.PASS, .banner.PASS { color: var(--green); background: var(--green-bg); }
+.tag.FAIL, .banner.FAIL { color: var(--red); background: var(--red-bg); }
+.tag.RUN { color: #92400e; background: #fef3c7; }
+.runall { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+.runall .btn { flex: 1; }
+
+/* Selected test */
+h2 { margin: 0; font-size: 20px; line-height: 1.3; }
+.desc { margin: 6px 0 0; max-width: 85ch; }
+.idline { font: 600 13px var(--mono); color: var(--muted); }
+form { display: grid; grid-template-columns: 1.7fr repeat(5, minmax(84px, 1fr)); gap: 10px; align-items: end; }
+label { display: block; font-size: 13px; font-weight: 600; min-width: 0; }
+label span { font-weight: 400; color: var(--muted); }
+input, select { display: block; width: 100%; margin-top: 4px; padding: 9px 11px; border-radius: 10px; border: 1px solid #cbd5e1; background: #fff; font-variant-numeric: tabular-nums; }
+#pan { font-family: var(--mono); }
+.actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.hint { color: var(--muted); font-size: 13px; }
+.error { color: var(--red); font-weight: 600; }
+.banner { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; border-radius: 12px; padding: 11px 15px; margin-bottom: 12px; }
+.banner strong { font-size: 17px; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid #d1d5db; margin-bottom: 10px; }
+.tabs button { border: 0; background: none; padding: 8px 14px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; }
+.tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--orange); }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; min-width: 760px; }
+th { text-align: left; font-size: 12px; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid #cbd5e1; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+td.v { font: 13px/1.5 var(--mono); }
+td.de { font: 600 13px var(--mono); white-space: nowrap; }
+td.none { color: #6b7280; font-style: italic; font-family: inherit; }
+table.only tr:not(.FAIL) td { display: none; }
+tr.PASS td.actual { background: var(--green-bg); color: #14532d; }
+tr.FAIL td.actual { background: var(--red-bg); color: #7f1d1d; font-weight: 600; }
+td small { display: block; font-family: Inter, system-ui, sans-serif; color: var(--muted); font-size: 12px; }
+tr.FAIL td small { color: var(--red); font-weight: 600; }
+pre { margin: 0; padding: 14px; border-radius: 12px; background: #0f172a; color: #e2e8f0; font: 12.5px/1.5 var(--mono); overflow: auto; max-height: 560px; }
+.files { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.files button[aria-pressed="true"] { border-color: var(--orange); background: #ffedd5; }
+.path { font: 12.5px var(--mono); overflow-wrap: anywhere; margin: 0 0 10px; color: var(--muted); }
+@media (max-width: 1000px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  aside { position: static; }
+  .list { max-height: 300px; }
+  form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  label:first-child { grid-column: 1 / -1; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Card Simulator</h1>
+      <p>Practice network for POS, ATM and ECOM. Database: <span id="database">…</span></p>
+    </div>
+    <div class="controls">
+      <span class="pill" id="signed" role="status">Signed off</span>
+      <button class="btn" data-net="001">Sign on</button>
+      <button class="btn" data-net="002">Sign off</button>
+      <button class="btn" data-net="301">Echo</button>
+      <span class="pill" id="issuer" role="status">Issuer down</span>
+      <button class="btn" id="issuer-toggle">Stop issuer</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="panel" aria-label="Test cases">
+      <div class="channels" id="channels"></div>
+      <ul class="list" id="list"></ul>
+      <div class="runall">
+        <button class="btn primary" id="runall">Run all</button>
+        <span class="pill on" id="progress" role="status" hidden></span>
+      </div>
+    </aside>
+
+    <main class="panel">
+      <section class="card">
+        <div class="idline" id="t-id"></div>
+        <h2 id="t-title">Loading…</h2>
+        <p class="desc" id="t-desc"></p>
+      </section>
+
+      <section class="card">
+        <form id="form" autocomplete="off" novalidate>
+          <label>Card number<input id="pan" name="pan" inputmode="numeric" maxlength="23"></label>
+          <label>Expiry <span>YYMM</span><input id="expiry" name="expiry" inputmode="numeric" maxlength="4"></label>
+          <label>CVC2 / CVV<input id="cvc2" name="cvc2" inputmode="numeric" maxlength="3"></label>
+          <label>PIN <span>empty = none</span><input id="pin" name="pin" inputmode="numeric" maxlength="6"></label>
+          <label>Amount<input id="amount" name="amount" inputmode="decimal"></label>
+          <label>Currency<select id="currency" name="currency"></select></label>
+          <label id="expected-label" hidden>Expected DE 39<input id="expectedCode" name="expectedCode" maxlength="2"></label>
+          <div class="actions">
+            <button class="btn primary" id="submit">Submit</button>
+            <button class="btn small" type="button" id="restore" hidden>Restore test values</button>
+            <span class="hint" id="hint">Test card numbers only. Never type a real card.</span>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="banner" id="banner" role="status" hidden></div>
+        <div class="tabs" role="tablist">
+          <button role="tab" data-tab="compare" aria-selected="true">Data elements</button>
+          <button role="tab" data-tab="log" aria-selected="false">Logs</button>
+          <button role="tab" data-tab="files" aria-selected="false">Files</button>
+        </div>
+        <div id="tab-compare" class="scroll">
+          <table>
+            <thead><tr><th>DE</th><th>Name</th><th>Sent</th><th>Expected</th><th>Received (actual)</th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <div id="tab-log" hidden><pre id="log">Submit the test to see its messages.</pre></div>
+        <div id="tab-files" hidden>
+          <p class="path" id="path">Submit the test to write its files.</p>
+          <div class="files" id="files"></div>
+          <pre id="file" hidden></pre>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const INPUTS = ['pan', 'expiry', 'cvc2', 'pin', 'amount', 'currency', 'expectedCode'];
+  const results = {};          // last result of each test in this session
+  let tests = [], channel = 'POS', current = null, busy = false, stopAll = false, previewNo = 0;
+
+  for (const c of ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']) $('currency').add(new Option(c, c));
+
+  async function post(path, data) {
+    const r = await fetch(path, { method: 'POST', headers: { 'X-Simulator': '1', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(data) });
+    const body = await r.json();
+    if (!r.ok) throw new Error(body.error || 'The request failed.');
+    return body;
+  }
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const values = () => Object.fromEntries([['id', current.id], ...INPUTS.map((n) => [n, $(n).value])]);
+  const edited = () => INPUTS.some((n) => $(n).value.replace(/ /g, '') !== String(current[n]));
+
+  function status(s) {
+    if ('signedOn' in s) { $('signed').textContent = s.signedOn ? 'Signed on' : 'Signed off'; $('signed').classList.toggle('on', s.signedOn); }
+    if ('issuerUp' in s) {
+      $('issuer').textContent = s.issuerUp ? 'Issuer up' : 'Issuer down';
+      $('issuer').classList.toggle('on', s.issuerUp);
+      $('issuer-toggle').textContent = s.issuerUp ? 'Stop issuer' : 'Start issuer';
+    }
+  }
+  function setBusy(b) {
+    busy = b;
+    for (const x of document.querySelectorAll('[data-net], #issuer-toggle, #submit')) x.disabled = b;
+  }
+  function hint(text, error) { $('hint').textContent = text; $('hint').className = error ? 'error' : 'hint'; }
+
+  function drawList() {
+    const box = $('channels');
+    box.replaceChildren(...['POS', 'ATM', 'ECOM'].map((c) => {
+      const mine = tests.filter((t) => t.channel === c && !t.custom);
+      const b = el('button', null, c);
+      b.append(el('small', null, `${mine.filter((t) => t.last === 'PASS').length} / ${mine.length} passed`));
+      b.setAttribute('aria-pressed', c === channel);
+      b.onclick = () => { channel = c; drawList(); if (!busy) select(tests.find((t) => t.channel === c)); };
+      return b;
+    }));
+    const top = $('list').scrollTop;
+    $('list').replaceChildren(...tests.filter((t) => t.channel === channel).map((t) => {
+      const b = el('button');
+      b.append(el('span', 'id', t.id), el('span', null, t.title));
+      const mark = t.running ? 'RUN' : t.last;
+      b.append(mark ? el('span', 'tag ' + mark, t.running ? 'running' : mark === 'PASS' ? 'Pass' : 'Fail') : el('span'));
+      b.setAttribute('aria-current', current === t);
+      b.onclick = () => select(t);
+      const li = el('li'); li.append(b); return li;
+    }));
+    $('list').scrollTop = top;
+    if (stopAll !== null && !$('progress').hidden) return;
+    $('runall').textContent = 'Run all ' + channel;
+  }
+
+  function select(t) {
+    current = t;
+    $('t-id').textContent = t.id;
+    $('t-title').textContent = t.title;
+    $('t-desc').textContent = t.description;
+    $('expected-label').hidden = !t.custom;
+    fill(results[t.id] ? results[t.id].inputs : t);
+    drawList();
+    if (results[t.id]) show(results[t.id]); else preview();
+  }
+  function fill(v) {
+    for (const n of INPUTS) $(n).value = v[n];
+    $('restore').hidden = !edited();
+    hint('Test card numbers only. Never type a real card.');
+  }
+
+  async function preview() {
+    const no = ++previewNo;
+    $('rows').parentNode.classList.remove('only');
+    $('banner').hidden = true;
+    $('log').textContent = 'Submit the test to see its messages.';
+    $('path').textContent = 'Submit the test to write its files.';
+    $('files').replaceChildren(); $('file').hidden = true;
+    try {
+      const p = await post('/api/preview', values());
+      if (no === previewNo) { drawRows(p.checks); hint('Test card numbers only. Never type a real card.'); }
+    } catch (e) { if (no === previewNo) hint(e.message, true); }
+  }
+
+  function cell(text, cls, fallback) { return text == null || text === '' ? el('td', cls + ' none', fallback) : el('td', cls, text); }
+  function drawRows(checks) {
+    $('rows').replaceChildren(...checks.map((k) => {
+      const tr = el('tr', k.result);
+      const de = /^\d+$/.test(k.field) ? 'DE ' + k.field : k.field;
+      const actual = k.result === 'PENDING' ? el('td', 'actual none', 'not sent yet') : cell((k.result === 'PASS' ? '✓ ' : k.result === 'FAIL' ? '✗ ' : '') + k.actual, 'v actual', '');
+      if (k.result !== 'PENDING' && k.note) actual.append(el('small', null, k.note));
+      const expected = cell(k.expected, 'v', '');
+      if (k.result === 'PENDING' && k.note) expected.append(el('small', null, k.note));
+      const database = !/^(MTI|\d+)$/.test(k.field);
+      tr.append(el('td', 'de', de), el('td', null, k.name), cell(k.sent, 'v', database ? 'after the test' : 'not sent'), expected, actual);
+      return tr;
+    }));
+  }
+
+  function show(r) {
+    previewNo++;
+    $('rows').parentNode.classList.remove('only');
+    const b = $('banner');
+    b.className = 'banner ' + r.result;
+    const failed = r.total - r.passed;
+    b.replaceChildren(el('strong', null, r.result === 'PASS' ? 'Pass' : 'Fail'),
+      el('span', null, failed ? `${failed} of ${r.total} checks do not match` : `All ${r.total} checks match`),
+      el('span', null, r.responseCode ? 'DE 39 = ' + r.responseCode : 'No response'), el('span', null, (r.ms / 1000).toFixed(1) + ' s'));
+    if (r.result === 'FAIL' && String(r.responseCode).startsWith('91') && !$('signed').classList.contains('on')) b.append(el('span', null, 'You are signed off. Click Sign on first.'));
+    if (failed) {
+      const only = el('button', 'btn small', 'Show only mismatches');
+      only.onclick = () => { only.textContent = $('rows').parentNode.classList.toggle('only') ? 'Show all' : 'Show only mismatches'; };
+      b.append(only);
+    }
+    b.hidden = false;
+    drawRows(r.checks);
+    $('log').textContent = r.log.trim();
+    $('path').textContent = r.path ? (r.outgoingNote ? r.outgoingNote + ' ' : '') + 'Folder: ' + r.path : 'Network messages do not write files.';
+    $('file').hidden = true;
+    $('files').replaceChildren(...(r.files || []).map((name) => {
+      const f = el('button', 'btn small', name);
+      f.onclick = async () => {
+        for (const x of $('files').children) x.setAttribute('aria-pressed', x === f);
+        const res = await fetch('/api/file?' + new URLSearchParams({ folder: r.folder, name }));
+        $('file').textContent = await res.text(); $('file').hidden = false;
+      };
+      return f;
+    }));
+    if (!$('tab-files').hidden && $('files').firstChild) $('files').firstChild.click();
+  }
+
+  async function run(t, data) {
+    t.running = true; drawList();
+    try {
+      const r = await post('/api/run', data);
+      r.inputs = data; results[t.id] = r; t.last = r.result; status(r);
+      return r;
+    } finally { t.running = false; drawList(); }
+  }
+
+  $('form').onsubmit = async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const t = current;
+    setBusy(true);
+    hint(t.id === 'POS-23' ? 'Waiting for the slow issuer. This takes about 10 seconds.' : 'Sending…');
+    try {
+      const r = await run(t, values());
+      if (current === t) show(r);
+      hint('Test card numbers only. Never type a real card.');
+    } catch (err) { hint(err.message, true); } finally { setBusy(false); }
+  };
+
+  $('runall').onclick = async () => {
+    if (!$('progress').hidden) { stopAll = true; return; }
+    if (busy) return;
+    const batch = tests.filter((t) => t.channel === channel && !t.custom);
+    stopAll = false; setBusy(true); $('progress').hidden = false; $('runall').textContent = 'Stop';
+    let done = 0, passed = 0;
+    try {
+      for (const t of batch) {
+        if (stopAll) break;
+        $('progress').textContent = `${done} of ${batch.length}`;
+        const r = await run(t, Object.fromEntries([['id', t.id], ...INPUTS.map((n) => [n, t[n]])]));
+        done++; if (r.result === 'PASS') passed++;
+        if (current === t) select(t);
+      }
+      hint(`${passed} of ${done} ${batch[0].channel} tests passed.`, passed < done);
+    } catch (err) { hint(err.message, true); } finally {
+      $('progress').hidden = true; setBusy(false); drawList();
+    }
+  };
+
+  for (const b of document.querySelectorAll('[data-net]')) b.onclick = async () => {
+    setBusy(true);
+    try {
+      const r = await post('/api/network', { code: b.dataset.net });
+      if (r.result === 'PASS' && b.dataset.net !== '301') status({ signedOn: b.dataset.net === '001' });
+      show(r); hint(`${r.title}: ${r.result === 'PASS' ? 'accepted' : 'failed'}. The table shows the 0800 and its response.`, r.result !== 'PASS');
+    } catch (err) { hint(err.message, true); } finally { setBusy(false); }
+  };
+  $('issuer-toggle').onclick = async () => {
+    setBusy(true);
+    try { status(await post('/api/issuer', { up: !$('issuer').classList.contains('on') })); } catch (err) { hint(err.message, true); } finally { setBusy(false); }
+  };
+  $('restore').onclick = () => { fill(current); preview(); };
+  let timer;
+  $('form').oninput = () => { $('restore').hidden = !edited(); clearTimeout(timer); timer = setTimeout(preview, 250); };
+  for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => {
+    for (const x of document.querySelectorAll('[data-tab]')) { x.setAttribute('aria-selected', x === b); $('tab-' + x.dataset.tab).hidden = x !== b; }
+    if (b.dataset.tab === 'files' && $('file').hidden && $('files').firstChild) $('files').firstChild.click();
+  };
+
+  fetch('/api/state').then((r) => r.json()).then((s) => {
+    tests = s.tests; $('database').textContent = s.database; status(s); select(tests[0]);
+    if (!s.signedOn) hint('Click Sign on first. Until then the network answers 91 to every transaction.');
+  }).catch(() => { $('t-title').textContent = 'The simulator is not answering. Start run-simulator.cmd again.'; });
+})();
+</script>
+</body>
+</html>

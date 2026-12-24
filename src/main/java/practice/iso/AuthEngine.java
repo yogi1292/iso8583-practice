@@ -26,7 +26,7 @@ import org.jpos.iso.ISOMsg;
  * format, duplicates, card lookup, card status, expiry, processing code, PIN,
  * international use, then amount, limit and funds.
  */
-final class AuthEngine {
+final class AuthEngine implements Issuer {
 
     /** What the host should send back, why, and how long to wait before sending it. */
     record Outcome(ISOMsg response, String reason, long delayMs) {
@@ -72,7 +72,8 @@ final class AuthEngine {
     }
 
     /** Returns null for an MTI this host does not support; the host then sends nothing back. */
-    synchronized Outcome handle(ISOMsg req) throws ISOException {
+    @Override
+    public synchronized Outcome handle(ISOMsg req) throws ISOException {
         currentBilled = 0;
         currentFee = 0;
         Outcome out = dispatch(req);
@@ -82,7 +83,8 @@ final class AuthEngine {
         return out;
     }
 
-    synchronized Outcome reject(ISOMsg req, String code, String reason) throws ISOException {
+    @Override
+    public synchronized Outcome reject(ISOMsg req, String code, String reason) throws ISOException {
         Outcome out = decline(req, code, reason);
         log.add(SchemeFiles.LogRow.of(req, out, 0, 0));
         return out;
@@ -331,10 +333,13 @@ final class AuthEngine {
     }
 
     /** Builds the response from the request: response MTI, sensitive fields removed, DE 39 set. */
-    private static ISOMsg respond(ISOMsg req, String code) throws ISOException {
+    static ISOMsg respond(ISOMsg req, String code) throws ISOException {
         ISOMsg resp = (ISOMsg) req.clone();
         resp.setResponseMTI();
         resp.unset(new int[] {14, 35, 52, 55});
+        if (De48.of(resp).get(De48.CVC2) != null) {
+            De48.of(resp).remove(De48.CVC2).writeTo(resp);
+        }
         resp.set(39, code);
         return resp;
     }
@@ -344,10 +349,10 @@ final class AuthEngine {
      * account type (2) + amount type (2: 01 ledger, 02 available) + currency (3) + C/D + amount (12).
      */
     private static String balances(Card card) {
-        return entry("01", card.ledger) + entry("02", card.available());
+        return balanceEntry("01", card.ledger) + balanceEntry("02", card.available());
     }
 
-    private static String entry(String amountType, long amount) {
+    static String balanceEntry(String amountType, long amount) {
         return String.format("00%s%s%s%012d", amountType, Iso.INR, amount < 0 ? "D" : "C", Math.abs(amount));
     }
 
