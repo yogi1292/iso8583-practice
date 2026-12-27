@@ -1,0 +1,137 @@
+MASTERCARD IPM INCOMING CLEARING (T112) - PRACTICE SAMPLE, DECODED VIEW
+=========================================================================
+A real IPM file is binary EBCDIC: each record is a 4-byte RDW (record length)
+followed by an ISO 8583:1993 message (MTI, bitmap, data elements), and the
+stream is usually cut into 1014-byte blocks. You cannot open it in a text
+editor, so tools show a decoded view like this one.
+
+PDS (Private Data Subelement) format inside DE 48: TTTT (tag) + LLL (length) + data.
+Values are made up for practice. Check field usage against the Mastercard
+IPM Clearing Formats manual your bank works with.
+
+Business date: 2026-12-26    Receiving issuer ICA: 0000012345    Currency of the issuer: INR (356)
+
+-------------------------------------------------------------------------
+RECORD 1  FILE HEADER
+-------------------------------------------------------------------------
+MTI   : 1644
+DE 24 : 697                         Function code: file header
+DE 48 : PDS 0105 (File ID)          0022612260000001234500001
+          file type   : 002
+          file date   : 261226  (YYMMDD)
+          processor ID: 00000012345
+          file seq    : 00001
+        PDS 0122 (Processing mode)  P   (P = production, T = test)
+DE 71 : 00000001                    Message number
+
+-------------------------------------------------------------------------
+RECORD 2  FIRST PRESENTMENT - international chip purchase
+-------------------------------------------------------------------------
+MTI   : 1240
+DE 2  : 5555555555554444            PAN
+DE 3  : 000000                      Purchase
+DE 4  : 000000010000                Transaction amount  USD 100.00
+DE 5  : 000000010000                Reconciliation amount USD 100.00
+DE 6  : 000000840000                Cardholder billing amount INR 8,400.00
+DE 10 : 78400000                    Billing conversion rate (exponent 7 -> 84.0000000)
+DE 12 : 261226142305                Local date/time 2026-12-26 14:23:05
+DE 22 : 510101513001                POS data code (chip read, PIN verified)
+DE 24 : 200                         First presentment
+DE 26 : 5411                        MCC grocery
+DE 31 : 75400016299000000000016     ARD (acquirer reference data)
+DE 32 : 004000                      Acquiring institution ID
+DE 33 : 004000                      Forwarding institution ID
+DE 37 : 629923000002                RRN
+DE 38 : 188936                      Approval code
+DE 41 : TERM0001                    Terminal ID
+DE 42 : PRACTICEMID0001             Card acceptor ID
+DE 43 : PRACTICE STORE\NEW YORK\10001     USA
+DE 48 : PDS 0158 (Business activity)       MCC5411  1   (includes interchange rate designator)
+        PDS 0165 (Settlement indicator)    M
+        PDS 0148 (Currency exponents)      84023562
+DE 49 : 840                         Transaction currency USD
+DE 50 : 840                         Reconciliation currency USD
+DE 51 : 356                         Cardholder billing currency INR
+DE 63 : MCC1234561226               Transaction life cycle ID (links to the authorization)
+DE 71 : 00000002
+
+-------------------------------------------------------------------------
+RECORD 3  FIRST PRESENTMENT - domestic e-commerce purchase
+-------------------------------------------------------------------------
+MTI   : 1240
+DE 2  : 5555555555554444
+DE 3  : 000000                      Purchase
+DE 4  : 000000150000                INR 1,500.00
+DE 6  : 000000150000                INR 1,500.00
+DE 12 : 261226181012
+DE 22 : 100SS0S00110                POS data code (card not present, e-commerce)
+DE 24 : 200
+DE 26 : 5999
+DE 31 : 75400016299000000000024
+DE 37 : 629923000003
+DE 38 : 552910
+DE 42 : PRACTICEMID0002
+DE 43 : PRACTICE ONLINE SHOP\MUMBAI\400001  IND
+DE 48 : PDS 0158  MCC5999  1
+        PDS 0165  M
+DE 49 : 356   DE 51 : 356
+DE 63 : MCC1234571226
+DE 71 : 00000003
+
+-------------------------------------------------------------------------
+RECORD 4  FIRST PRESENTMENT - refund (credit to cardholder)
+-------------------------------------------------------------------------
+MTI   : 1240
+DE 2  : 5555555555554444
+DE 3  : 200000                      Refund (processing code 20)
+DE 4  : 000000050000                INR 500.00
+DE 6  : 000000050000
+DE 12 : 261226190500
+DE 24 : 200
+DE 26 : 5999
+DE 31 : 75400016299000000000032
+DE 42 : PRACTICEMID0002
+DE 43 : PRACTICE ONLINE SHOP\MUMBAI\400001  IND
+DE 49 : 356   DE 51 : 356
+DE 71 : 00000004
+
+-------------------------------------------------------------------------
+RECORD 5  SECOND PRESENTMENT - merchant answers an earlier chargeback
+-------------------------------------------------------------------------
+MTI   : 1240
+DE 2  : 5555555555554444
+DE 3  : 000000
+DE 4  : 000000250000                INR 2,500.00
+DE 6  : 000000250000
+DE 24 : 205                         Second presentment, full amount
+DE 25 : 2700                        Message reason code (example: chargeback remedied)
+DE 31 : 75400016299000000000040     Same ARD as the original presentment
+DE 49 : 356   DE 51 : 356
+DE 71 : 00000005
+
+-------------------------------------------------------------------------
+RECORD 6  FEE COLLECTION
+-------------------------------------------------------------------------
+MTI   : 1740
+DE 3  : 190000                      Fee collection
+DE 4  : 000000001500                INR 15.00
+DE 24 : 700                         Fee collection
+DE 25 : 7614                        Message reason code (example fee reason)
+DE 49 : 356
+DE 72 : PRACTICE FEE - RETRIEVAL HANDLING
+DE 71 : 00000006
+
+-------------------------------------------------------------------------
+RECORD 7  FILE TRAILER
+-------------------------------------------------------------------------
+MTI   : 1644
+DE 24 : 695                         Function code: file trailer
+DE 48 : PDS 0105 (File ID)          0022612260000001234500001   (same as header)
+        PDS 0301 (File amount checksum)    0000000000461500
+        PDS 0306 (File message count)      00000007
+DE 71 : 00000007
+
+Checks:
+  Message count  = 7 records including header and trailer          -> PDS 0306 = 7
+  Amount checksum = sum of DE 4 for records 2-6 (hash total, ignores currency and debit/credit)
+                  = 10000 + 150000 + 50000 + 250000 + 1500 = 461500

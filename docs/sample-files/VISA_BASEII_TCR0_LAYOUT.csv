@@ -1,0 +1,36 @@
+start,end,length,field,sample_value,notes
+1,2,2,Transaction code,05,05 sale / 06 credit / 07 cash / 25 reversal of sale
+3,3,1,Transaction code qualifier,0,
+4,4,1,TCR sequence number,0,0 = TCR0 (base record)
+5,20,16,Account number (PAN),4111111111111111,Full PAN in real files: never copy into notes or tickets
+21,23,3,Account number extension,000,
+24,24,1,Floor limit indicator,,
+25,25,1,CRB / exception file indicator,,
+26,26,1,PCAS indicator,,
+27,49,23,Acquirer Reference Number (ARN),74000016299000000000014,Key for chargebacks and retrievals
+50,57,8,Acquirer business ID,10000001,
+58,61,4,Purchase date (MMDD),1226,
+62,73,12,Destination amount,000000840000,Issuer currency; INR 8400.00
+74,76,3,Destination currency code,356,INR
+77,88,12,Source amount,000000010000,Transaction currency; USD 100.00
+89,91,3,Source currency code,840,USD
+92,116,25,Merchant name,PRACTICE STORE,
+117,129,13,Merchant city,NEW YORK,
+130,132,3,Merchant country code,US,
+133,136,4,Merchant category code,5411,
+137,141,5,Merchant ZIP code,10001,
+142,144,3,Merchant state / province,NY,
+145,145,1,Requested payment service,,
+146,146,1,Reserved,,
+147,147,1,Usage code,1,1 = first presentment; 2 = second presentment
+148,149,2,Reason code,00,Used on chargebacks and representments
+150,150,1,Settlement flag,8,
+151,151,1,Authorization characteristics indicator,E,
+152,157,6,Authorization code,693362,Match to the authorization's DE 38
+158,158,1,POS terminal capability,5,5 = chip capable
+159,159,1,Reserved,,
+160,160,1,Cardholder ID method,2,2 = PIN
+161,161,1,Collection-only flag,,
+162,163,2,POS entry mode,05,05 = chip; 01 = manual / e-commerce
+164,167,4,Central processing date (YDDD),6361,2026 day 361
+168,168,1,Reimbursement attribute,0,
