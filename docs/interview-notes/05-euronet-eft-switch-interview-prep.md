@@ -58,7 +58,7 @@ Euronet runs a large ATM network, does ATM and POS acquiring, offers DCC, and se
 | DE | Name | DE | Name |
 |---|---|---|---|
 | 2 | PAN | 35 | Track 2 |
-| 3 | Processing code (00 purchase, 01 withdrawal, 31 balance inquiry, 20 refund, 40 transfer) | 37 | RRN |
+| 3 | Processing code (00 purchase, 01 withdrawal, 09 purchase with cash back, 20 refund, 30 or 31 balance inquiry (30 in Mastercard, 31 in Visa and many others), 40 transfer) | 37 | RRN |
 | 4 | Amount | 38 | Auth code |
 | 7 | Transmission date/time | 39 | **Response code** |
 | 11 | STAN | 41/42 | Terminal ID / Merchant ID |
@@ -97,6 +97,7 @@ Euronet runs a large ATM network, does ATM and POS acquiring, offers DCC, and se
 
 - **Dual message (credit)**: 0100 auth, then clearing later. **Single message (debit)**: 0200.
 - **Transaction types**: purchase, pre-auth and completion (0100 then 0220), void, refund (DE 3 = 20), reversal, balance inquiry, cash-back (DE 54).
+- **Partial approval (DE 39 = 10)**: only for purchases, and only when the terminal says it supports it. **Never for a cash withdrawal**: cash is approved or declined for the full amount. Purchase with cash back (DE 3 = 09, cash part in DE 54) is approved in full, declined, or approved for the purchase only with **87**. See [note 08](08-mastercard-tpr-key-rules.md).
 - **EMV basics**: the card produces an **ARQC** cryptogram, and the issuer checks it and returns an **ARPC** (DE 55). Know these tags:
   `9F26` ARQC · `9F27` cryptogram info · `9F10` issuer app data · `9F37` unpredictable number · `9F36` ATC · `95` TVR · `9A` date · `9C` type · `9F02` amount · `5F2A` currency · `82` AIP · `9F1A` country
 - **Fallback**: the chip failed, so the card is swiped. DE 22 = 80 or 90 is flagged as high risk.
@@ -131,7 +132,7 @@ They'll ask: *"Which simulators have you used and how?"* Structure your answer l
 - **How**: set up the connection (IP, port, header format), load test cards and keys, run scripts for each scenario, check DE 39 and the other response fields, check the switch logs and database.
 - **What you tested**: approval, each decline code, timeouts that should trigger reversals, partial dispense, duplicate STANs, wrong PIN, PIN tries exceeded, expired card, sign-on and echo, key exchange, format errors (bad length or bitmap).
 
-**The iso8583-practice repo is your practice simulator.** It has an issuer host and a terminal. Run them, send messages, and be ready to say *"I built an ISO 8583 host and terminal simulator in Java to practise message packing and unpacking, bitmaps and response handling."* That's a strong talking point for "knowledge of at least one programming language".
+**The iso8583-practice repo is your practice simulator.** It has an issuer host and a terminal. Run them, send messages, and be ready to say *"I built an ISO 8583 host and terminal simulator in Java to practise message packing and unpacking, bitmaps and response handling."* That's a strong talking point for "knowledge of at least one programming language". It now also covers preauthorization with incremental and completion, final authorization, refund authorization, purchase with cash back (87) and partial approval (10), with 38 automated JUnit scenarios.
 
 ## 9. Production support scenarios
 
