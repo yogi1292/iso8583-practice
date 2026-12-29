@@ -206,4 +206,6 @@ Reversal:     the original entries in reverse
 
 > "An ATM withdrawal is a single-message transaction, approved or declined for the full amount, never partially. The ATM sends an NDC request to the acquirer switch, which converts it to an ISO 0200, translates the PIN in the HSM, and routes by BIN: on-us to core banking, off-us through NFS or Visa/Mastercard to the issuer, which debits the account immediately. After dispense, the switch reverses with a 0420 if the dispense failed, with DE 95 for a partial. At end of day we reconcile the EJ, switch log, NFS raw file and core banking, balance the ATM cash, and settle each NFS cycle through the NTSL, with the issuer paying cash plus interchange to the acquirer. The biggest exception is 'debited but cash not dispensed', which must be refunded within T+5 days under the RBI rules. Cash that was presented but not collected is not auto-reversed under Mastercard's rules; that goes through the dispute process with the EJ as evidence."
 
+**Practise it in the simulator:** option 5 asks what the dispenser did (taken, not taken, partial, fault, fault with a lost reversal) and writes the EJ; options 14 and R run the cutover and the reconciliation, which shows MATCHED, WATCH and EXCEPTION lines like the table in section 4. See the main README.
+
 Abbreviations used here are explained in the [glossary](09-glossary.md).

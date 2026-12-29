@@ -126,6 +126,9 @@ Mastercard wants every authorization to say what kind it is, so the issuer knows
 | Refund never 51, pending credit, TC06 | 18 | `refundPendingUntilClearing` |
 | Purchase with cash back, 87 | 19 | `cashback`, `cashbackNotAllowed` |
 | Partial approval 10, never on cash | 20, 5 | `partialApproval`, `noPartialApproval` |
+| Cash not collected: no auto-reversal | 5, dispenser choice 2 | `cashNotTakenNoAutoReversal` |
+| Stand-in advice posted, issuer liable | 21 | `standInAdviceAlwaysPosted` |
+| Balance inquiry code 30 (Mastercard) | 6 | `balanceInquiryBothCodes` |
 
 The simulator's DE 60 flags are a simplified stand-in for Mastercard's DE 48 SE 61; see the main README.
 

@@ -68,7 +68,30 @@ final class MessageFactory {
                 original.hasField(14) ? original.getString(14) : null, amount, null);
         m.set(25, "06");
         m.set(60, "00");
+        m.set(37, original.getString(37)); // same RRN for the whole life of the transaction, so recon can link them
         m.set(90, originalData(original));
+        return m;
+    }
+
+    /**
+     * 0120 stand-in advice: the network (Mastercard STIP, Visa STIP, NFS
+     * stand-in) approved this request while the issuer was unavailable, and
+     * now tells the issuer. DE 38 = the network's auth code, DE 39 = the
+     * network's decision. The PIN block is never forwarded in an advice.
+     */
+    ISOMsg standInAdvice(ISOMsg original, String authCode, String networkResponse) throws ISOException {
+        ISOMsg m = (ISOMsg) original.clone();
+        m.setMTI("0120");
+        m.unset(52);
+        m.set(38, authCode);
+        m.set(39, networkResponse);
+        return m;
+    }
+
+    /** The same advice sent again as a repeat (0121), as store-and-forward does until it gets a response. */
+    ISOMsg repeat(ISOMsg advice) throws ISOException {
+        ISOMsg m = (ISOMsg) advice.clone();
+        m.setMTI(advice.getMTI().substring(0, 3) + "1");
         return m;
     }
 
@@ -108,9 +131,17 @@ final class MessageFactory {
         return cardTransaction("0200", "010000", "6011", pan, expiry, amount, pin);
     }
 
-    /** 0200 balance inquiry. The balances come back in DE 54. */
+    /** 0200 balance inquiry with DE 3 = 310000. The balances come back in DE 54. */
     ISOMsg balanceInquiry(String pan, String expiry, String pin) throws ISOException {
-        return cardTransaction("0200", "310000", "6011", pan, expiry, 0, pin);
+        return balanceInquiry(pan, expiry, pin, "310000");
+    }
+
+    /**
+     * 0200 balance inquiry with the given processing code: 310000 in Visa and
+     * many host specs, 300000 in Mastercard's spec (30 = balance inquiry).
+     */
+    ISOMsg balanceInquiry(String pan, String expiry, String pin, String processingCode) throws ISOException {
+        return cardTransaction("0200", processingCode, "6011", pan, expiry, 0, pin);
     }
 
     /**

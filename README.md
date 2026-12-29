@@ -41,10 +41,11 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 38 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 47 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `MastercardRulesTest`: preauthorization, incremental and completion, final authorization, refunds, purchase with cash back, partial approval
+- `AtmAndBackOfficeTest`: balance inquiry codes 30 and 31, daily ATM limits, what the dispenser did (EJ and reversals), stand-in advices, reconciliation
 
 ## Test cards
 
@@ -71,18 +72,21 @@ The host keeps balances in memory, so restarting it resets every card. The schem
 3. **Card lookup:** unknown PAN gives **14**
 4. **Status:** lost **41**, stolen **43**, blocked **62**
 5. **Expiry:** card expired, or DE 14 does not match the card, gives **54**
-6. **Processing code (DE 3):** 00 purchase, 01 cash, 09 purchase with cash back (0200 only), 20 refund (0100 only) and 31 balance inquiry are supported, anything else gives **12**. (Balance inquiry is 30 in Mastercard's spec and 31 in many others, including the Visa-style layout used here.)
+6. **Processing code (DE 3):** 00 purchase, 01 cash, 09 purchase with cash back (0200 only), 20 refund (0100 only), and balance inquiry as **30** (Mastercard's code) or **31** (Visa's and most host specs) are supported, anything else gives **12**
 7. **PIN (DE 52):** wrong PIN gives **55**; the 3rd wrong try gives **75** and locks the PIN. Cash and balance inquiry need a PIN, so a missing DE 52 gives **55**
 8. **International use:** a foreign currency (DE 49 ≠ 356) or a merchant outside India (DE 19 ≠ 356) on a card with international use turned off gives **57**
 9. **Amount and currency:**
    - Zero gives **13**; an unsupported currency gives **13**
    - A foreign currency without DE 6 or DE 10 gives **30**
    - The INR billing amount over the per-transaction limit gives **61**
+   - ATM cash (DE 3 = 01): the 6th withdrawal of the day gives **65**; going over INR 20,000 in a day gives **61**. A reversal gives the limit back
    - Billing amount plus issuer fees over the available balance gives **51**
 10. **Mastercard rules:** an 0100 that is neither a preauthorization nor a final authorization gives **30**; refunds, cash back, partial approval (**10**) and **87** are covered in "Mastercard rules (options 15 to 20)" below
 11. **Approve with 00:** DE 38 auth code, DE 54 balances
     - A 0100 purchase **places a hold**: available drops, ledger does not (dual message)
     - A 0200 withdrawal **posts at once**: ledger and available both drop (single message)
+
+Stand-in advices (0120, and repeats as 0121) get **0130 with 00**. An advice can't be declined: if the network approved, the host posts it even when that overdraws the account, because the issuer is liable for stand-in approvals. A repeat is acknowledged but not posted twice. If the network declined (DE 39 ≠ 00), nothing is posted.
 
 Reversals (0400/0420) are matched to the original using DE 90:
 
@@ -102,6 +106,7 @@ Reversals (0400/0420) are matched to the original using DE 90:
 | 1 sign-on, then 2 echo test | 0810 with 00 |
 | Purchase INR 1,500 on card 1, then balance inquiry | 00; available 23,500.00 but ledger still 25,000.00 |
 | Cash withdrawal INR 2,000 on card 1, then balance inquiry | 00; ledger and available both drop |
+| Option 6 on card 1 with 31, and on card 9 with 30 | 00 both times: 31 is Visa's balance inquiry code, 30 is Mastercard's |
 | Purchase INR 1,000 on card 2 | 51 |
 | Purchase on card 3 | 54 |
 | Purchase on card 1 with expiry 2711 | 54 (expiry mismatch) |
@@ -150,6 +155,42 @@ These follow the Mastercard *Transaction Processing Rules* (June 2025), simplifi
 | Option 20, card 2, INR 1,000 | **10**. Partial approval of INR 500, the card's whole balance; DE 4 in the response = 500 |
 | Option 4, card 2, INR 1,000 | 51. The terminal did not say it supports partial approval |
 | Option 5, card 2, INR 1,000 | 51. Cash is never partially approved |
+
+### ATM, stand-in and reconciliation (options 5, 21 and R)
+
+After an approved withdrawal (option 5 or 12), the terminal asks what the dispenser did. Each step goes to the ATM's electronic journal, `output/EJ_TERM0001_<yyyyMMdd>.txt`.
+
+| Try this | Expect |
+|---|---|
+| Option 5, card 1, INR 1,000, dispenser choice 1 | Cash taken, no reversal |
+| Option 5, INR 2,000, choice 2 (cardholder does not take the cash) | The ATM retracts the cash. **No reversal is sent**: Mastercard TPR 2.11.1 forbids an automatic reversal. The debit stands; the EJ shows RETRACTED |
+| Option 5, INR 3,000, choice 3, INR 1,000 came out | 0420 with reason 22 and DE 95 = 1,000: INR 2,000 is credited back |
+| Option 5, INR 1,500, choice 4 | Full 0420 reversal with reason 22 |
+| Option 5, INR 1,500, choice 5 | The reversal is "lost": the customer is debited with no cash. Recon must catch it |
+| Option 5 on card 1: INR 8,000, 8,000, then 8,000 | 00, 00, then **61** (daily limit INR 20,000) |
+| Option 5 on card 1 six times, INR 100 each | The 6th gets **65** (5 withdrawals a day) |
+| Option 21, card 2, cash INR 2,000, stand-in 00, then repeat y | 0130 with 00 twice. Card 2 had INR 500, so the ledger goes to −1,500 (shown as D in DE 54); the repeat is not posted again |
+| Option 21 with stand-in 05 | 0130 with 00; nothing posted |
+| Option 14, then **R** | The reconciliation report (below) |
+
+**Reconciliation (option R, or `run-recon.cmd`)** reads the EJ, the `AUTHLOG` and the clearing files for today, matches them by RRN, and writes `output/RECON_<yyyyMMdd>.txt`:
+
+```
+A. ATM THREE-WAY: EJ <-> issuer auth log (matched by RRN)
+RRN          PAN               REQUESTED ISSUER_DEBIT CASH_TAKEN  RETRACTED  RESULT    ACTION
+636319000002 411111******1111    1000.00      1000.00    1000.00       0.00  MATCHED   dispensed and debited
+636319000003 411111******1111    2000.00      2000.00       0.00    2000.00  WATCH     cash not collected and retracted: the debit stands, no automatic reversal ...
+636319000004 411111******1111    3000.00      1000.00    1000.00       0.00  MATCHED   reversal worked: issuer debit matches the cash dispensed
+636319000006 411111******1111    1500.00      1500.00       0.00       0.00  EXCEPTION customer debited INR 1,500.00 more than the cash taken: raise a credit adjustment ...
+
+B. DUAL MESSAGE: approved authorizations <-> clearing records (matched by RRN and auth code)
+RRN          PAN              CLEARING                   AUTHORIZED      CLEARED  RESULT    ACTION
+636319000010 411111******1111 TC05 VISA_BASEII_CLEARING       700.00       700.00  MATCHED   cleared as authorized
+```
+
+- **MATCHED**: the money is right. **WATCH**: nothing is wrong yet, but someone must follow it up (retracted cash, an open preauthorization). **EXCEPTION**: an adjustment is needed (debited without cash, cash without a debit, a reversal that never arrived, a clearing amount that differs from the authorization, a clearing record with no approval).
+- The report also does **cash balancing** for the ATM: notes out of the cassettes, cash taken, and what should be in the retract bin.
+- Try it: edit an amount in a clearing file by hand and run R again. The recon reports an amount mismatch.
 
 ### The timeout scenario
 
@@ -206,7 +247,7 @@ Option 14 sends **0800 with DE 70 = 201 (cutover)**. The host closes the busines
 
 | File | What it is | Contents |
 |---|---|---|
-| `AUTHLOG_<yyyyMMdd>_<seq>.csv` | The issuer's own authorization log (the "switch log") | Every request and decision since the last cutover, approved and declined |
+| `AUTHLOG_<yyyyMMdd>_<seq>.csv` | The issuer's own authorization log (the "switch log") | Every request and decision since the last cutover, approved and declined, with the approved amount and any DE 95 replacement amount |
 | `VISA_BASEII_CLEARING_<date>_<seq>.txt` | Visa incoming clearing (BASE II) | One `TC05` record per cleared Visa purchase |
 | `VISA_VSS_SETTLEMENT_<date>_<seq>.txt` | Visa settlement summary (VSS) | Totals, interchange, net amount the issuer pays Visa |
 | `MC_IPM_T112_CLEARING_<date>_<seq>.txt` | Mastercard incoming clearing (IPM, T112) | One `1240-200` (first presentment) record per purchase |
@@ -215,6 +256,8 @@ Option 14 sends **0800 with DE 70 = 201 (cutover)**. The host closes the busines
 | `RUPAY_NTSL_<date>_<seq>.txt` | RuPay NTSL (net settlement report) | Net amount for RuPay |
 | `AMEX_SUBMISSION_<date>_<seq>.txt` | Amex submission / clearing detail | One record per Amex purchase |
 | `AMEX_SETTLEMENT_<date>_<seq>.txt` | Amex settlement summary | Net amount for Amex |
+
+Two more files are written outside the cutover: the terminal appends to `EJ_TERM0001_<yyyyMMdd>.txt` (the ATM's electronic journal) as ATM withdrawals happen, and option R writes `RECON_<yyyyMMdd>.txt`.
 
 `<seq>` is `01` for the first cutover of the day, `02` for the next, and so on. Schemes with no transactions still get a file with zero records, the way real networks send empty files.
 
@@ -289,17 +332,16 @@ Each one is a small, realistic change. Write a JUnit test for it first, then cha
 
 1. **Hold expiry:** release preauthorization holds after 30 days and final authorization holds after 4 days (the India domestic chargeback protection period), and test it with a clock you can move.
 2. **Refund linked to its purchase:** for India domestic refunds, require DE 90 to point to the original purchase, and refuse a refund larger than it.
-3. **Daily cash limit:** decline with 61 once withdrawals in one day go over INR 20,000, and with 65 after 5 withdrawals in a day.
-4. **MCC blocking:** decline gambling (MCC 7995) with 57 (transaction not permitted to cardholder).
-5. **Check the network's conversion:** in `AuthEngine`, decline with 30 when DE 6 is not equal to DE 4 × DE 10.
-6. **Stand-in advice:** accept an 0120 for a transaction the network approved while the issuer was down, and post it even when the balance is short.
-7. **Reconciliation:** write a job that reads `AUTHLOG_*.csv` and the four clearing files, matches approved 0100s to clearing records by RRN and auth code, and prints matched, unmatched and amount-mismatch lines. Then edit an amount in a clearing file by hand and check that your job catches it.
+3. **MCC blocking:** decline gambling (MCC 7995) with 57 (transaction not permitted to cardholder).
+4. **Check the network's conversion:** in `AuthEngine`, decline with 30 when DE 6 is not equal to DE 4 × DE 10.
+5. **Stand-in limits:** give each card a stand-in limit and make the recon flag stand-in approvals above it.
+6. **Recon ageing:** make `Reconciliation` read several days of files and flag WATCH items older than their time limit (T+5 for ATM credit adjustments, 30 days for open preauthorizations) as EXCEPTION.
 
 ## Talking about it in an interview
 
 You can say something like:
 
-> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. I automated 38 scenarios with JUnit over TCP."
+> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. On the ATM side it handles daily cash limits, partial dispense and dispenser faults with the right reversals, and cash the customer didn't take, which must not be auto-reversed. It accepts stand-in advices (0120 and 0121 repeats), and an end-of-day reconciliation job matches the ATM journal, the issuer log and the clearing files by RRN. I automated 47 scenarios with JUnit over TCP."
 
 Then be ready to explain any field, response code, scenario or file in this README.
 
@@ -312,16 +354,19 @@ src/main/java/practice/iso/
   SchemeFiles.java     End-of-day auth log, clearing and settlement files
   Scheme.java          Visa / Mastercard / RuPay / Amex by PAN, and their file names
   Transaction.java     An approved transaction kept for reversals and files
+  Atm.java             The acquirer's ATM logic after approval: dispense outcomes, reversals, EJ file
+  Reconciliation.java  End-of-day recon: EJ <-> auth log <-> clearing, with cash balancing
   Card.java            One test card
   CardStore.java       The nine test cards
   PinBlock.java        ISO format 0 PIN block
   Terminal.java        Interactive menu
   TerminalClient.java  Connection, response matching, late-response handling
-  MessageFactory.java  Builds 0800, 0100, 0200, 0220, international, DCC, refund, cash back and 0420 messages
+  MessageFactory.java  Builds 0800, 0100, 0120, 0200, 0220, international, DCC, refund, cash back and 0420 messages
   MessagePrinter.java  Prints MTI, bitmap and every data element
   Iso.java             Packager, channel, currencies, fees, response code names
 src/test/java/practice/iso/
   IssuerScenariosTest.java        15 domestic scenarios
   InternationalAndFilesTest.java  11 international, DCC and file scenarios
   MastercardRulesTest.java        12 Mastercard rules scenarios
+  AtmAndBackOfficeTest.java       9 ATM, stand-in and reconciliation scenarios
 ```

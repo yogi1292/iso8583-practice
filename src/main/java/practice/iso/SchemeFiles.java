@@ -35,8 +35,8 @@ final class SchemeFiles {
 
     /** One line of the authorization log. */
     record LogRow(LocalDateTime time, String mti, String stan, String rrn, String pan, String scheme,
-            String processingCode, String currency, String amount, long billed, long fee, String responseCode,
-            String authCode, String reason) {
+            String processingCode, String currency, String amount, String approvedAmount, String replacementAmount,
+            long billed, long fee, String responseCode, String authCode, String reason) {
 
         static LogRow of(ISOMsg req, AuthEngine.Outcome out, long billed, long fee) throws ISOException {
             ISOMsg resp = out.response();
@@ -44,8 +44,14 @@ final class SchemeFiles {
             Scheme scheme = Scheme.fromPan(pan);
             return new LogRow(LocalDateTime.now(), req.getMTI(), req.getString(11), field(req, 37), Iso.maskPan(pan),
                     scheme == null ? "" : scheme.displayName, field(req, 3), field(req, 49),
-                    req.hasField(4) ? Iso.inr(Long.parseLong(req.getString(4))).replace(",", "") : "",
+                    amount(req, 4),
+                    resp.hasField(4) ? amount(resp, 4) : amount(req, 4),
+                    req.hasField(95) ? Iso.inr(Long.parseLong(req.getString(95).substring(0, 12))).replace(",", "") : "",
                     billed, fee, resp.getString(39), field(resp, 38), out.reason().replace('\n', ' '));
+        }
+
+        private static String amount(ISOMsg m, int f) {
+            return m.hasField(f) ? Iso.inr(Long.parseLong(m.getString(f))).replace(",", "") : "";
         }
 
         private static String field(ISOMsg m, int f) {
@@ -77,11 +83,11 @@ final class SchemeFiles {
 
     private static Path writeAuthLog(Path file, List<LogRow> log) throws IOException {
         List<String> lines = new ArrayList<>();
-        lines.add("time,mti,stan,rrn,pan,scheme,processing_code,txn_currency,txn_amount,billing_amount_inr,"
-                + "issuer_fee_inr,response_code,auth_code,reason");
+        lines.add("time,mti,stan,rrn,pan,scheme,processing_code,txn_currency,txn_amount,approved_amount,replacement_amount,"
+                + "billing_amount_inr,issuer_fee_inr,response_code,auth_code,reason");
         for (LogRow r : log) {
             lines.add(String.join(",", r.time().format(DATE_TIME), r.mti(), r.stan(), r.rrn(), r.pan(), r.scheme(),
-                    r.processingCode(), r.currency(), r.amount(), plain(r.billed()), plain(r.fee()), r.responseCode(),
+                    r.processingCode(), r.currency(), r.amount(), r.approvedAmount(), r.replacementAmount(), plain(r.billed()), plain(r.fee()), r.responseCode(),
                     r.authCode(), csv(r.reason())));
         }
         return Files.write(file, lines, StandardCharsets.UTF_8);

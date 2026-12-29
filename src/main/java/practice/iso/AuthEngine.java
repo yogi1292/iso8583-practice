@@ -33,7 +33,10 @@ import org.jpos.iso.ISOMsg;
  *   - a final authorization must be completed for exactly the authorized amount;
  *   - refunds are authorized online and never answered 51 or 10;
  *   - purchase with cash back (DE 3 = 09) needs a PIN, and 87 approves the purchase only;
- *   - partial approval (10) for purchases, never for cash.
+ *   - partial approval (10) for purchases, never for cash;
+ *   - stand-in advices (0120 / 0121) are always posted: the issuer is liable for what stand-in approved.
+ *
+ * ATM cash also has daily limits per card: an amount (61) and a count (65).
  */
 final class AuthEngine {
 
@@ -49,6 +52,8 @@ final class AuthEngine {
     private final Map<String, Transaction> approved = new LinkedHashMap<>();
     /** Terminal + STAN + DE 7 of every financial request seen, for duplicate detection. */
     private final Set<String> seen = new HashSet<>();
+    /** Stand-in advices already recorded (key: 0120 + STAN + DE 7), so a repeat is not posted twice. */
+    private final java.util.Set<String> advices = new java.util.HashSet<>();
     /** Every request and decision since the last cutover; written to the AUTHLOG file. */
     private final List<SchemeFiles.LogRow> log = new ArrayList<>();
     private final Map<LocalDate, Integer> cutoversByDate = new HashMap<>();
@@ -110,6 +115,9 @@ final class AuthEngine {
                 return financial(req, true);
             case "0220":
                 return completion(req);
+            case "0120":
+            case "0121":
+                return standInAdvice(req);
             case "0400":
             case "0420":
                 return reversal(req);
@@ -167,7 +175,7 @@ final class AuthEngine {
         }
 
         String type = req.getString(3).substring(0, 2);
-        if (!java.util.Set.of("00", "01", "09", "20", "31").contains(type)) {
+        if (!java.util.Set.of("00", "01", "09", "20", "30", "31").contains(type)) {
             return decline(req, "12", "processing code " + type + " is not supported by this host");
         }
         if (type.equals("09") && !posts) {
@@ -206,11 +214,12 @@ final class AuthEngine {
             return decline(req, "57", "international use is turned off for this card");
         }
 
-        if (type.equals("31")) {
+        if (type.equals("30") || type.equals("31")) {
             ISOMsg resp = respond(req, "00");
             resp.set(38, authCode());
             resp.set(54, balances(card));
-            return new Outcome(resp, "balance inquiry: available INR " + Iso.inr(card.available()), 0);
+            return new Outcome(resp, "balance inquiry (DE 3 = " + type + ", " + (type.equals("30") ? "Mastercard" : "Visa and most host specs")
+                    + " code): available INR " + Iso.inr(card.available()), 0);
         }
 
         long amount = Long.parseLong(req.getString(4));
@@ -285,6 +294,18 @@ final class AuthEngine {
         if (billed > card.perTxnLimit) {
             return decline(req, "61", "INR " + Iso.inr(billed) + " is over the per-transaction limit of INR " + Iso.inr(card.perTxnLimit));
         }
+        boolean cash = type.equals("01");
+        if (cash) {
+            card.rollCashDay(LocalDate.now());
+            if (card.cashCountToday >= card.dailyCashCount) {
+                return decline(req, "65", "daily ATM withdrawal count reached: " + card.cashCountToday + " of "
+                        + card.dailyCashCount + " withdrawals today");
+            }
+            if (card.cashToday + billed > card.dailyCashLimit) {
+                return decline(req, "61", "daily ATM cash limit: INR " + Iso.inr(card.cashToday) + " already withdrawn today, + INR "
+                        + Iso.inr(billed) + " would be over the INR " + Iso.inr(card.dailyCashLimit) + " daily limit");
+            }
+        }
         if (total > card.available() && type.equals("00") && !posts && partialSupported && fee == 0
                 && card.available() > 0) {
             return partialApproval(req, card, preauth);
@@ -301,6 +322,11 @@ final class AuthEngine {
             card.ledger -= total;
         } else {
             card.holds += total;
+        }
+        if (cash) {
+            card.cashToday += billed;
+            card.cashCountToday++;
+            pricing += "; cash today INR " + Iso.inr(card.cashToday) + " in " + card.cashCountToday + " withdrawal(s)";
         }
         String authCode = authCode();
         approved.put(req.getMTI() + req.getString(11) + req.getString(7), new Transaction(req, authCode, posts, billed, fee));
@@ -470,6 +496,62 @@ final class AuthEngine {
     }
 
     /**
+     * 0120 / 0121 stand-in advice. The network approved (or declined) this
+     * transaction on the issuer's behalf while the issuer was unavailable. The
+     * issuer cannot decline an advice: it acknowledges with 0130 and, if the
+     * network approved, posts it even when that overdraws the account, because
+     * the issuer is liable for stand-in approvals. A repeat (0121) or a
+     * duplicate must not be posted twice.
+     */
+    private Outcome standInAdvice(ISOMsg req) throws ISOException {
+        for (int field : new int[] {2, 3, 4, 7, 11, 37, 39}) {
+            if (!req.hasField(field)) {
+                return decline(req, "30", "format error: a stand-in advice needs DE " + field);
+            }
+        }
+        String key = "0120" + req.getString(11) + req.getString(7);
+        if (!advices.add(key)) {
+            return new Outcome(respond(req, "00"), "repeat or duplicate advice (" + req.getMTI()
+                    + "): already recorded, acknowledged again, nothing posted twice", 0);
+        }
+        String networkCode = req.getString(39);
+        if (!"00".equals(networkCode)) {
+            return new Outcome(respond(req, "00"), "stand-in declined this transaction with " + networkCode
+                    + ": advice acknowledged, nothing to post", 0);
+        }
+        Card card = cards.find(req.getString(2));
+        if (card == null) {
+            return new Outcome(respond(req, "00"), "advice acknowledged, but no card has this PAN: logged as an exception for the back office", 0);
+        }
+        boolean cash = req.getString(3).startsWith("01");
+        long billed = req.hasField(6) ? Long.parseLong(req.getString(6)) : Long.parseLong(req.getString(4));
+        if (cash) {
+            card.ledger -= billed;
+            card.rollCashDay(LocalDate.now());
+            card.cashToday += billed;
+            card.cashCountToday++;
+        } else {
+            card.holds += billed;
+        }
+        currentBilled = billed;
+        String authCode = req.hasField(38) ? req.getString(38) : authCode();
+        approved.put(key, new Transaction(req, authCode, cash, billed, 0));
+        ISOMsg resp = respond(req, "00");
+        resp.set(38, authCode);
+        resp.set(54, balances(card));
+        StringBuilder reason = new StringBuilder("stand-in advice: the network approved INR " + Iso.inr(billed)
+                + " (auth code " + authCode + ") while the issuer was unavailable; " + (cash ? "ledger debited" : "hold placed")
+                + " because the issuer is liable for stand-in approvals; available now INR " + Iso.inr(card.available()));
+        if (card.available() < 0) {
+            reason.append("; account overdrawn by INR ").append(Iso.inr(-card.available())).append(": collections or stand-in limit review");
+        }
+        if (card.status != Card.Status.ACTIVE) {
+            reason.append("; card status is ").append(card.status).append(": refer to the fraud team and review the stand-in parameters");
+        }
+        return new Outcome(resp, reason.toString(), 0);
+    }
+
+    /**
      * DE 90 (original data elements) = original MTI (4) + original STAN (6) +
      * original DE 7 (10) + acquirer ID (11) + forwarding ID (11).
      * DE 95 (replacement amounts), when present, holds the amount in the
@@ -513,6 +595,12 @@ final class AuthEngine {
             card.ledger += release;
         } else {
             card.holds -= release;
+        }
+        if (txn.posted && "6011".equals(txn.mcc) && txn.approvedAt.toLocalDate().equals(card.cashDay)) {
+            card.cashToday -= txn.billed - newBilled; // the reversed cash no longer counts towards today's limit
+            if (keep == 0) {
+                card.cashCountToday--;
+            }
         }
         txn.txnAmount = keep;
         txn.billed = newBilled;

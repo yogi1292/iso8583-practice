@@ -22,6 +22,14 @@ final class Card {
     long holds;
     int wrongPinTries;
 
+    /** Daily ATM cash limits, as most Indian debit cards have. Practice values. */
+    final long dailyCashLimit = 20_000_00;
+    final int dailyCashCount = 5;
+    /** Cash withdrawn today (amount and count). Reset when the calendar day changes. */
+    java.time.LocalDate cashDay;
+    long cashToday;
+    int cashCountToday;
+
     Card(String label, String pan, String expiry, String pin, Status status, long ledger, long perTxnLimit,
             boolean internationalEnabled) {
         this(label, pan, expiry, pin, status, ledger, perTxnLimit, internationalEnabled, true);
@@ -42,5 +50,14 @@ final class Card {
 
     long available() {
         return ledger - holds;
+    }
+
+    /** Starts a fresh daily cash count when the day has changed. */
+    void rollCashDay(java.time.LocalDate today) {
+        if (!today.equals(cashDay)) {
+            cashDay = today;
+            cashToday = 0;
+            cashCountToday = 0;
+        }
     }
 }

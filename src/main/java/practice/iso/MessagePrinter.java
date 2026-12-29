@@ -14,6 +14,9 @@ final class MessagePrinter {
     private static final Map<String, String> MTI_NAMES = Map.ofEntries(
             Map.entry("0100", "Authorization request"),
             Map.entry("0110", "Authorization response"),
+            Map.entry("0120", "Authorization advice (stand-in)"),
+            Map.entry("0121", "Authorization advice repeat"),
+            Map.entry("0130", "Authorization advice response"),
             Map.entry("0200", "Financial request"),
             Map.entry("0210", "Financial response"),
             Map.entry("0220", "Completion advice"),

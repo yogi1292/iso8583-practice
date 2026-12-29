@@ -3,6 +3,8 @@ package practice.iso;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.ConnectException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 import java.util.Scanner;
 
@@ -24,6 +26,9 @@ public final class Terminal {
     private final MessageFactory factory = new MessageFactory();
     private final Scanner in = new Scanner(System.in);
     private final List<Card> cards = CardStore.withTestCards().all();
+    /** The ATM's electronic journal goes to the same output folder the host writes its files to. */
+    private final Path output = Paths.get("output");
+    private final Atm atm = new Atm(factory, output);
 
     private ISOMsg lastRequest;
     private ISOMsg lastApproved;
@@ -76,6 +81,8 @@ public final class Terminal {
                     case "18" -> refund();
                     case "19" -> cashback();
                     case "20" -> partialApprovalPurchase();
+                    case "21" -> standInAdvice();
+                    case "R" -> reconcile();
                     case "C" -> System.out.print("\n" + CardStore.sheet(cards));
                     case "0" -> {
                         return;
@@ -98,8 +105,8 @@ public final class Terminal {
         System.out.println(" 2  Echo test                      0800  DE 70 = 301");
         System.out.println(" 3  Sign-off                       0800  DE 70 = 002");
         System.out.println(" 4  Purchase                       0100  DE 3 = 000000");
-        System.out.println(" 5  Cash withdrawal (needs PIN)    0200  DE 3 = 010000");
-        System.out.println(" 6  Balance inquiry (needs PIN)    0200  DE 3 = 310000");
+        System.out.println(" 5  ATM cash withdrawal (needs PIN) 0200  DE 3 = 010000, then choose what the dispenser did");
+        System.out.println(" 6  Balance inquiry (needs PIN)    0200  DE 3 = 310000 (Visa) or 300000 (Mastercard)");
         System.out.println(" 7  Full reversal of the last approved transaction      0420");
         System.out.println(" 8  Partial reversal of the last approved transaction   0420 + DE 95");
         System.out.println(" 9  Resend the last request unchanged (duplicate test)");
@@ -115,6 +122,9 @@ public final class Terminal {
         System.out.println("18  Refund authorization                          0100  DE 3 = 200000");
         System.out.println("19  Purchase with cash back (needs PIN)           0200  DE 3 = 090000, DE 54");
         System.out.println("20  Purchase that allows a partial approval       0100  DE 60 = 11");
+        System.out.println("--- Network and back office ---");
+        System.out.println("21  Stand-in advice from the network, then a repeat   0120, then 0121");
+        System.out.println(" R  Reconciliation for today (run after 14 cutover)  EJ + AUTHLOG + clearing -> RECON file");
         System.out.println(" C  Show the test cards");
         System.out.println(" 0  Exit");
         System.out.println("Tip: a purchase or withdrawal of exactly INR 777.00 is answered late (timeout test).");
@@ -190,14 +200,109 @@ public final class Terminal {
         String expiry = ask("Expiry YYMM", card.expiry);
         long amount = askAmount();
         String pin = ask("PIN", card.pin);
-        sendFinancial(factory.cashWithdrawal(card.pan, expiry, amount, pin.isEmpty() ? null : pin));
+        atmWithdrawal(factory.cashWithdrawal(card.pan, expiry, amount, pin.isEmpty() ? null : pin));
+    }
+
+    /**
+     * Sends an ATM withdrawal and, once it is approved, asks what the
+     * dispenser did. The acquirer's rules decide whether a reversal goes out.
+     * Every step is written to the ATM's EJ file for reconciliation.
+     */
+    private void atmWithdrawal(ISOMsg req) throws Exception {
+        atm.requestSent(req);
+        ISOMsg resp = send(req);
+        if (resp == null) {
+            System.out.println("    No response in time: the ATM dispenses nothing and the acquirer reverses with reason 68.");
+            client.send(atm.timedOut(req), REVERSAL_TIMEOUT_MS);
+            return;
+        }
+        atm.responseReceived(req, resp);
+        if (!"00".equals(resp.getString(39))) {
+            System.out.println("    Declined: no cash. The EJ records the decline.");
+            return;
+        }
+        lastApproved = req;
+        System.out.println();
+        System.out.println("    What does the dispenser do?");
+        System.out.println("    1  Dispenses all notes, the cardholder takes them (normal)");
+        System.out.println("    2  Presents the notes, the cardholder does NOT take them: the ATM retracts them");
+        System.out.println("    3  Jams: only part of the cash comes out");
+        System.out.println("    4  Fault: no notes come out");
+        System.out.println("    5  Fault: no notes come out, AND the reversal is lost on the way (recon must catch it)");
+        String choice = ask("Choose", "1");
+        long amount = Long.parseLong(req.getString(4));
+        ISOMsg reversal;
+        switch (choice) {
+            case "2" -> {
+                reversal = atm.dispense(req, Atm.Dispense.NOT_TAKEN, 0);
+                System.out.println("    Cash retracted. Mastercard TPR 2.11.1: the acquirer must NOT reverse automatically.");
+                System.out.println("    The debit stands. If the customer complains, it is a dispute: EJ + cash count at balancing.");
+            }
+            case "3" -> {
+                long dispensed;
+                while (true) {
+                    dispensed = askAmount("Amount that actually came out (less than INR " + Iso.inr(amount) + ")");
+                    if (dispensed > 0 && dispensed < amount) {
+                        break;
+                    }
+                    System.out.println("Enter an amount above zero and below the requested amount.");
+                }
+                reversal = atm.dispense(req, Atm.Dispense.PARTIAL, dispensed);
+                System.out.println("    Partial dispense: partial reversal with DE 95 = INR " + Iso.inr(dispensed) + " (the amount the customer got).");
+            }
+            case "4", "5" -> {
+                reversal = atm.dispense(req, Atm.Dispense.NOTHING, 0);
+                System.out.println("    Dispenser fault: full reversal with reason 22 (suspected malfunction).");
+            }
+            default -> {
+                reversal = atm.dispense(req, Atm.Dispense.TAKEN, 0);
+                System.out.println("    Cash taken. Transaction complete.");
+            }
+        }
+        if (reversal == null) {
+            return;
+        }
+        if ("5".equals(choice)) {
+            System.out.println("    The reversal was queued but never reached the issuer: the customer is debited with no cash.");
+            System.out.println("    Run the cutover (14) and reconciliation (R): it shows up as an EXCEPTION needing a credit adjustment.");
+            return;
+        }
+        send(reversal);
+    }
+
+    /** The network approved while the issuer was down; now it sends the advice, and a repeat. */
+    private void standInAdvice() throws Exception {
+        Card card = askCard();
+        String kind = ask("Stand-in approved: 1 ATM cash withdrawal, 2 purchase", "1");
+        long amount = askAmount();
+        ISOMsg original = "2".equals(kind) ? factory.purchase(card.pan, card.expiry, amount, null)
+                : factory.cashWithdrawal(card.pan, card.expiry, amount, card.pin);
+        String networkCode = ask("Stand-in decision in DE 39 (00 approved, 05 declined)", "00");
+        String authCode = String.format("%06d", (int) (Math.random() * 1_000_000));
+        System.out.println("    The issuer was unavailable, so the network decided using the issuer's stand-in limits.");
+        System.out.println("    Now the issuer is back and the network sends the advice (0120).");
+        ISOMsg advice = factory.standInAdvice(original, authCode, networkCode);
+        send(advice);
+        if ("y".equalsIgnoreCase(ask("Send it again as a repeat (0121), as store-and-forward does when no 0130 arrives? y/n", "y"))) {
+            send(factory.repeat(advice));
+        }
+    }
+
+    private void reconcile() throws IOException {
+        Reconciliation.Result r = Reconciliation.run(output, java.time.LocalDate.now());
+        System.out.println();
+        System.out.println(r.text());
+        System.out.println("\nReport written to " + r.report().toAbsolutePath());
+        System.out.println("Tip: edit an amount in a clearing file by hand and run R again; the recon catches the mismatch.");
     }
 
     private void balanceInquiry() throws Exception {
         Card card = askCard();
         String expiry = ask("Expiry YYMM", card.expiry);
         String pin = ask("PIN", card.pin);
-        ISOMsg resp = send(factory.balanceInquiry(card.pan, expiry, pin.isEmpty() ? null : pin));
+        String defaultCode = Scheme.fromPan(card.pan) == Scheme.MASTERCARD ? "30" : "31";
+        String code = ask("DE 3 type: 31 (Visa and most hosts) or 30 (Mastercard)", defaultCode);
+        ISOMsg resp = send(factory.balanceInquiry(card.pan, expiry, pin.isEmpty() ? null : pin, code + "0000"));
         if (resp != null && resp.hasField(54)) {
             System.out.println("    DE 54 decoded: " + describeBalances(resp.getString(54)));
         }
@@ -214,8 +319,11 @@ public final class Terminal {
                 + " = INR " + Iso.inr(inr) + " (DE 6). The issuer adds its forex markup of about INR "
                 + Iso.inr(Iso.percent(inr, Iso.FOREX_MARKUP_BPS)) + ".");
         String p = pin.isEmpty() ? null : pin;
-        sendFinancial(atm ? factory.internationalCashWithdrawal(card.pan, expiry, ccy, amount, p)
-                : factory.internationalPurchase(card.pan, expiry, ccy, amount, p));
+        if (atm) {
+            atmWithdrawal(factory.internationalCashWithdrawal(card.pan, expiry, ccy, amount, p));
+        } else {
+            sendFinancial(factory.internationalPurchase(card.pan, expiry, ccy, amount, p));
+        }
     }
 
     /** The terminal offers DCC; the cardholder picks the merchant's currency or INR. */

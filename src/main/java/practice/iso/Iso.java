@@ -60,6 +60,7 @@ final class Iso {
             Map.entry("12", "Invalid transaction"),
             Map.entry("13", "Invalid amount"),
             Map.entry("14", "Invalid card number"),
+            Map.entry("22", "Suspected malfunction"),
             Map.entry("25", "Unable to locate original transaction"),
             Map.entry("30", "Format error"),
             Map.entry("41", "Lost card"),
@@ -70,6 +71,7 @@ final class Iso {
             Map.entry("57", "Transaction not permitted to cardholder"),
             Map.entry("61", "Exceeds amount limit"),
             Map.entry("62", "Restricted card"),
+            Map.entry("65", "Exceeds withdrawal frequency limit"),
             Map.entry("68", "Response received too late"),
             Map.entry("75", "PIN tries exceeded"),
             Map.entry("87", "Purchase amount only, no cash back allowed"),
@@ -89,8 +91,10 @@ final class Iso {
     }
 
     /** The MTI a reply to this request carries: 0100 -> 0110, 0420 -> 0430. */
+    /** 0100 -> 0110, 0120 -> 0130; a repeat (last digit 1) gets the same response as the original: 0121 -> 0130, 0421 -> 0430. */
     static String responseMti(String mti) {
-        return mti.substring(0, 2) + (char) (mti.charAt(2) + 1) + mti.charAt(3);
+        char origin = mti.charAt(3) == '1' ? '0' : mti.charAt(3) == '3' ? '2' : mti.charAt(3);
+        return mti.substring(0, 2) + (char) (mti.charAt(2) + 1) + origin;
     }
 
     static String describeCode(String code) {
