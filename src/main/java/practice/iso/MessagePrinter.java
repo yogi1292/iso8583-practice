@@ -11,17 +11,19 @@ import org.jpos.iso.ISOUtil;
 /** Prints a message field by field: MTI, bitmap, each data element, and optionally the raw bytes. */
 final class MessagePrinter {
 
-    private static final Map<String, String> MTI_NAMES = Map.of(
-            "0100", "Authorization request",
-            "0110", "Authorization response",
-            "0200", "Financial request",
-            "0210", "Financial response",
-            "0400", "Reversal request",
-            "0410", "Reversal response",
-            "0420", "Reversal advice",
-            "0430", "Reversal advice response",
-            "0800", "Network management request",
-            "0810", "Network management response");
+    private static final Map<String, String> MTI_NAMES = Map.ofEntries(
+            Map.entry("0100", "Authorization request"),
+            Map.entry("0110", "Authorization response"),
+            Map.entry("0200", "Financial request"),
+            Map.entry("0210", "Financial response"),
+            Map.entry("0220", "Completion advice"),
+            Map.entry("0230", "Completion advice response"),
+            Map.entry("0400", "Reversal request"),
+            Map.entry("0410", "Reversal response"),
+            Map.entry("0420", "Reversal advice"),
+            Map.entry("0430", "Reversal advice response"),
+            Map.entry("0800", "Network management request"),
+            Map.entry("0810", "Network management response"));
 
     private MessagePrinter() {
     }

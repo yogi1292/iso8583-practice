@@ -126,9 +126,9 @@ class IssuerScenariosTest {
         noAmount.unset(4);
         assertEquals("30", code(client.send(noAmount, TIMEOUT_MS)));
 
-        ISOMsg refund = factory.purchase(VISA, EXPIRY, 100_00, null);
-        refund.set(3, "200000");
-        assertEquals("12", code(client.send(refund, TIMEOUT_MS)));
+        ISOMsg transfer = factory.purchase(VISA, EXPIRY, 100_00, null);
+        transfer.set(3, "400000");
+        assertEquals("12", code(client.send(transfer, TIMEOUT_MS)));
     }
 
     @Test

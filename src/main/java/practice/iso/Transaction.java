@@ -21,6 +21,10 @@ final class Transaction {
     final String conversionRate;       // DE 10, empty for INR
     final boolean dcc;
     final boolean posted;              // true for 0200 (money moved), false for 0100 (hold only)
+    /** 0100 with DE 25 = 06: an estimated amount that can be increased, then completed for less. */
+    final boolean preauth;
+    /** 0100 refund (DE 3 = 20): a pending credit until clearing. */
+    final boolean refund;
     final Scheme scheme;
     final LocalDateTime approvedAt = LocalDateTime.now();
 
@@ -33,6 +37,8 @@ final class Transaction {
     boolean reversed;
     /** True once the end-of-day cutover has put this transaction into the scheme files. */
     boolean settled;
+    /** True once a 0220 completion has fixed the final amount. */
+    boolean completed;
 
     Transaction(ISOMsg req, String authCode, boolean posted, long billed, long fee) throws ISOException {
         this.mti = req.getMTI();
@@ -48,6 +54,8 @@ final class Transaction {
         this.conversionRate = req.hasField(10) ? req.getString(10) : "";
         this.dcc = req.hasField(48) && req.getString(48).startsWith("DCC");
         this.posted = posted;
+        this.preauth = "06".equals(req.hasField(25) ? req.getString(25) : "");
+        this.refund = req.getString(3).startsWith("20");
         this.scheme = Scheme.fromPan(pan);
         this.txnAmount = Long.parseLong(req.getString(4));
         this.billed = billed;

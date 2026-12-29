@@ -56,6 +56,7 @@ final class Iso {
     private static final Map<String, String> RESPONSE_CODES = Map.ofEntries(
             Map.entry("00", "Approved"),
             Map.entry("05", "Do not honour"),
+            Map.entry("10", "Partial approval"),
             Map.entry("12", "Invalid transaction"),
             Map.entry("13", "Invalid amount"),
             Map.entry("14", "Invalid card number"),
@@ -71,6 +72,7 @@ final class Iso {
             Map.entry("62", "Restricted card"),
             Map.entry("68", "Response received too late"),
             Map.entry("75", "PIN tries exceeded"),
+            Map.entry("87", "Purchase amount only, no cash back allowed"),
             Map.entry("91", "Issuer or switch inoperative"),
             Map.entry("94", "Duplicate transmission"),
             Map.entry("96", "System malfunction"));

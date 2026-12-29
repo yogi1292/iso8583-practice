@@ -10,16 +10,16 @@ package practice.iso;
 enum Scheme {
 
     VISA("Visa",
-            "VISA_BASEII_CLEARING", "Visa BASE II incoming clearing", "TC05",
+            "VISA_BASEII_CLEARING", "Visa BASE II incoming clearing", "TC05", "TC06",
             "VISA_VSS_SETTLEMENT", "Visa VSS settlement summary"),
     MASTERCARD("Mastercard",
-            "MC_IPM_T112_CLEARING", "Mastercard IPM incoming clearing (T112)", "1240-200",
+            "MC_IPM_T112_CLEARING", "Mastercard IPM incoming clearing (T112)", "1240-200", "1240-200-DE3=20",
             "MC_SETTLEMENT_REPORT", "Mastercard settlement position report"),
     RUPAY("RuPay",
-            "RUPAY_CLEARING", "RuPay (NPCI) incoming clearing", "PURCHASE",
+            "RUPAY_CLEARING", "RuPay (NPCI) incoming clearing", "PURCHASE", "REFUND",
             "RUPAY_NTSL", "RuPay NTSL net settlement report"),
     AMEX("Amex",
-            "AMEX_SUBMISSION", "Amex submission / clearing detail", "SUBMISSION",
+            "AMEX_SUBMISSION", "Amex submission / clearing detail", "SUBMISSION", "CREDIT",
             "AMEX_SETTLEMENT", "Amex settlement summary");
 
     final String displayName;
@@ -27,15 +27,18 @@ enum Scheme {
     final String clearingTitle;
     /** Shown on each purchase record: Visa transaction code, Mastercard MTI-function code, and so on. */
     final String purchaseCode;
+    /** Shown on each refund (credit) record: Visa TC06, Mastercard 1240 with DE 3 = 20, and so on. */
+    final String refundCode;
     final String settlementPrefix;
     final String settlementTitle;
 
-    Scheme(String displayName, String clearingPrefix, String clearingTitle, String purchaseCode,
+    Scheme(String displayName, String clearingPrefix, String clearingTitle, String purchaseCode, String refundCode,
             String settlementPrefix, String settlementTitle) {
         this.displayName = displayName;
         this.clearingPrefix = clearingPrefix;
         this.clearingTitle = clearingTitle;
         this.purchaseCode = purchaseCode;
+        this.refundCode = refundCode;
         this.settlementPrefix = settlementPrefix;
         this.settlementTitle = settlementTitle;
     }

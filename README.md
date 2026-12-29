@@ -41,9 +41,10 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 26 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 38 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
+- `MastercardRulesTest`: preauthorization, incremental and completion, final authorization, refunds, purchase with cash back, partial approval
 
 ## Test cards
 
@@ -70,7 +71,7 @@ The host keeps balances in memory, so restarting it resets every card. The schem
 3. **Card lookup:** unknown PAN gives **14**
 4. **Status:** lost **41**, stolen **43**, blocked **62**
 5. **Expiry:** card expired, or DE 14 does not match the card, gives **54**
-6. **Processing code (DE 3):** only 00 purchase, 01 cash and 31 balance inquiry are supported, anything else gives **12**
+6. **Processing code (DE 3):** 00 purchase, 01 cash, 09 purchase with cash back (0200 only), 20 refund (0100 only) and 31 balance inquiry are supported, anything else gives **12**. (Balance inquiry is 30 in Mastercard's spec and 31 in many others, including the Visa-style layout used here.)
 7. **PIN (DE 52):** wrong PIN gives **55**; the 3rd wrong try gives **75** and locks the PIN. Cash and balance inquiry need a PIN, so a missing DE 52 gives **55**
 8. **International use:** a foreign currency (DE 49 ≠ 356) or a merchant outside India (DE 19 ≠ 356) on a card with international use turned off gives **57**
 9. **Amount and currency:**
@@ -78,7 +79,8 @@ The host keeps balances in memory, so restarting it resets every card. The schem
    - A foreign currency without DE 6 or DE 10 gives **30**
    - The INR billing amount over the per-transaction limit gives **61**
    - Billing amount plus issuer fees over the available balance gives **51**
-10. **Approve with 00:** DE 38 auth code, DE 54 balances
+10. **Mastercard rules:** an 0100 that is neither a preauthorization nor a final authorization gives **30**; refunds, cash back, partial approval (**10**) and **87** are covered in "Mastercard rules (options 15 to 20)" below
+11. **Approve with 00:** DE 38 auth code, DE 54 balances
     - A 0100 purchase **places a hold**: available drops, ledger does not (dual message)
     - A 0200 withdrawal **posts at once**: ledger and available both drop (single message)
 
@@ -127,6 +129,27 @@ Reversals (0400/0420) are matched to the original using DE 90:
 | Option 13, card 1, EUR 50.00, choose 2 | Charged in INR at the merchant's DCC rate: about INR 4,805.58 including the cross-border fee |
 | Option 11, then option 7 | The whole hold is released, including the markup |
 | Option 14 | Cutover, which writes the end-of-day files below |
+
+### Mastercard rules (options 15 to 20)
+
+These follow the Mastercard *Transaction Processing Rules* (June 2025), simplified for practice. Each 0100 carries **DE 60** in a 2-character practice layout modelled on Mastercard's DE 48 subelement 61: position 1 = the terminal supports partial approval, position 2 = final authorization. A preauthorization is marked with **DE 25 = 06** instead. In the Asia/Pacific region, every authorization above zero must be one or the other, so an 0100 with neither gets **30**.
+
+| Try this | Expect |
+|---|---|
+| Option 15, card 1, INR 5,000 (hotel check-in) | 00. Preauthorization: INR 5,000 held |
+| Then option 16, INR 2,000 | 00. Incremental: INR 7,000 held in total |
+| Then option 16, INR 0 | 00. Total unchanged; only the 30-day chargeback protection period restarts |
+| Then option 17, INR 6,500 (check-out) | 0230 with 00. INR 500 of the hold is released; INR 6,500 clears at the cutover |
+| Option 15, then option 17 for more than the total | 13. Ask for an incremental preauthorization first |
+| Option 4 (final authorization) INR 1,000, then option 17 with INR 900 | 13. A final authorization must clear for exactly the authorized amount |
+| Option 18, card 2, INR 2,000 | 00, even though card 2 only has INR 500. Refunds are never answered 51 or 10. Available does not rise until the cutover posts the credit; the clearing file shows it as TC06 |
+| Option 19, card 1, purchase 1,000 + cash 500, PIN 1234 | 00. INR 1,500 posted (DE 4 = total, DE 54 = cash) |
+| Option 19 with no PIN | 55. Cash back always needs a CVM |
+| Option 19 with cash over INR 2,000 | 61 (practice limit; real limits come from RBI circulars) |
+| Option 19, card 8 (Amex), purchase 1,000 + cash 500 | **87**. Purchase only: INR 1,000 posted, DE 4 in the response = 1,000, no cash handed over |
+| Option 20, card 2, INR 1,000 | **10**. Partial approval of INR 500, the card's whole balance; DE 4 in the response = 500 |
+| Option 4, card 2, INR 1,000 | 51. The terminal did not say it supports partial approval |
+| Option 5, card 2, INR 1,000 | 51. Cash is never partially approved |
 
 ### The timeout scenario
 
@@ -264,8 +287,8 @@ Details worth noticing:
 
 Each one is a small, realistic change. Write a JUnit test for it first, then change the code until the test passes.
 
-1. **Refund (DE 3 = 20):** credit the card instead of declining with 12, and write it to the clearing file as a credit (Visa TC06).
-2. **Pre-auth completion:** accept an 0220 advice that turns a hold into a posted debit, for a final amount up to 20% above the hold (the hotel and fuel tolerance).
+1. **Hold expiry:** release preauthorization holds after 30 days and final authorization holds after 4 days (the India domestic chargeback protection period), and test it with a clock you can move.
+2. **Refund linked to its purchase:** for India domestic refunds, require DE 90 to point to the original purchase, and refuse a refund larger than it.
 3. **Daily cash limit:** decline with 61 once withdrawals in one day go over INR 20,000, and with 65 after 5 withdrawals in a day.
 4. **MCC blocking:** decline gambling (MCC 7995) with 57 (transaction not permitted to cardholder).
 5. **Check the network's conversion:** in `AuthEngine`, decline with 30 when DE 6 is not equal to DE 4 × DE 10.
@@ -276,7 +299,7 @@ Each one is a small, realistic change. Write a JUnit test for it first, then cha
 
 You can say something like:
 
-> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. I automated 26 scenarios with JUnit over TCP."
+> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. I automated 38 scenarios with JUnit over TCP."
 
 Then be ready to explain any field, response code, scenario or file in this README.
 
@@ -294,10 +317,11 @@ src/main/java/practice/iso/
   PinBlock.java        ISO format 0 PIN block
   Terminal.java        Interactive menu
   TerminalClient.java  Connection, response matching, late-response handling
-  MessageFactory.java  Builds 0800, 0100, 0200, international, DCC and 0420 messages
+  MessageFactory.java  Builds 0800, 0100, 0200, 0220, international, DCC, refund, cash back and 0420 messages
   MessagePrinter.java  Prints MTI, bitmap and every data element
   Iso.java             Packager, channel, currencies, fees, response code names
 src/test/java/practice/iso/
   IssuerScenariosTest.java        15 domestic scenarios
   InternationalAndFilesTest.java  11 international, DCC and file scenarios
+  MastercardRulesTest.java        12 Mastercard rules scenarios
 ```

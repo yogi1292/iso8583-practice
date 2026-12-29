@@ -27,6 +27,8 @@ public final class Terminal {
 
     private ISOMsg lastRequest;
     private ISOMsg lastApproved;
+    /** The last approved preauthorization, for options 16 and 17. */
+    private ISOMsg lastPreauth;
 
     private Terminal(TerminalClient client) {
         this.client = client;
@@ -68,6 +70,12 @@ public final class Terminal {
                     case "12" -> international(true);
                     case "13" -> dccPurchase();
                     case "14" -> send(factory.network("201"));
+                    case "15" -> preauthorization();
+                    case "16" -> incremental();
+                    case "17" -> completion();
+                    case "18" -> refund();
+                    case "19" -> cashback();
+                    case "20" -> partialApprovalPurchase();
                     case "C" -> System.out.print("\n" + CardStore.sheet(cards));
                     case "0" -> {
                         return;
@@ -100,6 +108,13 @@ public final class Terminal {
         System.out.println("12  International ATM withdrawal (needs PIN)     0200  DE 49, 6, 10, 51, 19");
         System.out.println("13  DCC purchase abroad (cardholder picks currency)  0100  DE 49 = 356, DE 48");
         System.out.println("14  End-of-day cutover: write scheme files        0800  DE 70 = 201");
+        System.out.println("--- Mastercard rules practice (Transaction Processing Rules, June 2025) ---");
+        System.out.println("15  Preauthorization (hotel, estimated amount)    0100  DE 25 = 06");
+        System.out.println("16  Incremental preauthorization of the last one  0100  DE 25 = 06 + DE 90");
+        System.out.println("17  Completion of the last preauth / final auth   0220  DE 4 = final amount");
+        System.out.println("18  Refund authorization                          0100  DE 3 = 200000");
+        System.out.println("19  Purchase with cash back (needs PIN)           0200  DE 3 = 090000, DE 54");
+        System.out.println("20  Purchase that allows a partial approval       0100  DE 60 = 11");
         System.out.println(" C  Show the test cards");
         System.out.println(" 0  Exit");
         System.out.println("Tip: a purchase or withdrawal of exactly INR 777.00 is answered late (timeout test).");
@@ -112,6 +127,62 @@ public final class Terminal {
         long amount = askAmount();
         String pin = ask("PIN (leave blank for no PIN)", "");
         sendFinancial(factory.purchase(pan, expiry, amount, pin.isEmpty() ? null : pin));
+    }
+
+    private void preauthorization() throws Exception {
+        Card card = askCard();
+        String expiry = ask("Expiry YYMM", card.expiry);
+        long amount = askAmount("Estimated amount in INR");
+        String pin = ask("PIN (leave blank for no PIN)", "");
+        ISOMsg req = factory.preauthorization(card.pan, expiry, amount, pin.isEmpty() ? null : pin);
+        sendFinancial(req);
+        if (lastApproved == req) {
+            lastPreauth = req;
+        }
+    }
+
+    private void incremental() throws Exception {
+        if (lastPreauth == null) {
+            System.out.println("Send a preauthorization (15) first.");
+            return;
+        }
+        long amount = askAmount("Amount to add in INR (0 only extends the 30-day period)");
+        send(factory.incrementalPreauthorization(lastPreauth, amount));
+    }
+
+    private void completion() throws Exception {
+        ISOMsg original = lastPreauth != null ? lastPreauth : lastApproved;
+        if (original == null || !"0100".equals(original.getMTI())) {
+            System.out.println("Send a preauthorization (15) or a purchase (4) first.");
+            return;
+        }
+        System.out.println("Completing STAN " + original.getString(11) + (lastPreauth != null ? " (preauthorization: final amount may be lower)"
+                : " (final authorization: final amount must be the same)"));
+        send(factory.completion(original, askAmount("Final amount in INR")));
+        lastPreauth = null;
+    }
+
+    private void refund() throws Exception {
+        Card card = askCard();
+        String expiry = ask("Expiry YYMM", card.expiry);
+        sendFinancial(factory.refund(card.pan, expiry, askAmount("Refund amount in INR")));
+    }
+
+    private void cashback() throws Exception {
+        Card card = askCard();
+        String expiry = ask("Expiry YYMM", card.expiry);
+        long purchase = askAmount("Purchase amount in INR");
+        long cash = askAmount("Cash back amount in INR (practice limit " + Iso.inr(AuthEngine.MAX_CASHBACK) + ")");
+        String pin = ask("PIN", card.pin);
+        sendFinancial(factory.purchaseWithCashback(card.pan, expiry, purchase, cash, pin.isEmpty() ? null : pin));
+    }
+
+    private void partialApprovalPurchase() throws Exception {
+        Card card = askCard();
+        String expiry = ask("Expiry YYMM", card.expiry);
+        long amount = askAmount();
+        String pin = ask("PIN (leave blank for no PIN)", "");
+        sendFinancial(factory.purchaseWithPartialApproval(card.pan, expiry, amount, pin.isEmpty() ? null : pin));
     }
 
     private void cashWithdrawal() throws Exception {
@@ -195,7 +266,7 @@ public final class Terminal {
             System.out.println("    The terminal does not know whether the issuer approved, so it must reverse.");
             System.out.println("    Sending a 0420 reversal advice with DE 39 = 68 (response received too late).");
             client.send(factory.reversal(req, null, "68"), REVERSAL_TIMEOUT_MS);
-        } else if ("00".equals(resp.getString(39))) {
+        } else if (java.util.Set.of("00", "10", "87").contains(resp.getString(39))) {
             lastApproved = req;
         }
     }

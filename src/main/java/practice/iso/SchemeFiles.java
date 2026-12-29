@@ -88,9 +88,10 @@ final class SchemeFiles {
     }
 
     /**
-     * Clearing: only dual message (0100) purchases. Single message (0200) cash
-     * withdrawals were posted when authorized, so they appear in the settlement
-     * report but not here.
+     * Clearing: only dual message (0100) purchases and refunds. Single message
+     * (0200) transactions were posted when authorized, so they appear in the
+     * settlement report but not here. Refunds are credit records (Visa TC06,
+     * Mastercard 1240 with DE 3 = 20); the trailer total is net of them.
      */
     private static Path writeClearing(Path file, Scheme scheme, LocalDate date, String seq, List<Transaction> txns,
             long firstArn) throws IOException {
@@ -106,12 +107,12 @@ final class SchemeFiles {
             if (t.posted) {
                 continue;
             }
-            lines.add(String.join("|", "D", scheme.purchaseCode, arn(date, arn++), Iso.maskPan(t.pan), t.authCode, t.rrn,
+            lines.add(String.join("|", "D", t.refund ? scheme.refundCode : scheme.purchaseCode, arn(date, arn++), Iso.maskPan(t.pan), t.authCode, t.rrn,
                     t.approvedAt.format(DATE_TIME), t.mcc, t.merchant, t.acquirerCountry, t.txnCurrency, plain(t.txnAmount),
                     Iso.INR, plain(t.billed), t.conversionRate.isEmpty() ? "" : Iso.rateText(t.conversionRate),
                     t.dcc ? "Y" : "N"));
             count++;
-            totalBilled += t.billed;
+            totalBilled += t.refund ? -t.billed : t.billed;
         }
         lines.add("T|DETAIL_RECORDS=" + count + "|TOTAL_BILLING_AMOUNT=" + plain(totalBilled));
         return Files.write(file, lines, StandardCharsets.UTF_8);
@@ -121,12 +122,22 @@ final class SchemeFiles {
             throws IOException {
         long purchases = 0;
         long purchaseCount = 0;
+        long refunds = 0;
+        long refundCount = 0;
         long cash = 0;
         long cashCount = 0;
+        long posDebit = 0;
+        long posDebitCount = 0;
         for (Transaction t : txns) {
-            if (t.posted) {
+            if (t.posted && "6011".equals(t.mcc)) {
                 cash += t.billed;
                 cashCount++;
+            } else if (t.posted) {
+                posDebit += t.billed;
+                posDebitCount++;
+            } else if (t.refund) {
+                refunds += t.billed;
+                refundCount++;
             } else {
                 purchases += t.billed;
                 purchaseCount++;
@@ -134,7 +145,7 @@ final class SchemeFiles {
         }
         long interchange = Iso.percent(purchases, PURCHASE_INTERCHANGE_BPS);
         long atmFees = cashCount * ATM_INTERCHANGE_PER_TXN;
-        long net = purchases + cash + atmFees - interchange;
+        long net = purchases + posDebit + cash + atmFees - interchange - refunds;
 
         String rule = "-".repeat(78);
         List<String> lines = new ArrayList<>();
@@ -144,6 +155,8 @@ final class SchemeFiles {
         lines.add(String.format("%-52s %6s %16s %3s", "Category", "Count", "Amount INR", ""));
         lines.add(rule);
         lines.add(row("Purchases cleared (dual message, 0100)", purchaseCount, purchases, "DR"));
+        lines.add(row("Refunds cleared (credits, DE 3 = 20)", refundCount, refunds, "CR"));
+        lines.add(row("POS purchases and cash back (single message, 0200)", posDebitCount, posDebit, "DR"));
         lines.add(row("Cash withdrawals (single message, 0200)", cashCount, cash, "DR"));
         lines.add(row("Interchange receivable on purchases (" + pct(PURCHASE_INTERCHANGE_BPS) + ")", -1, interchange, "CR"));
         lines.add(row("ATM interchange payable (INR " + Iso.inr(ATM_INTERCHANGE_PER_TXN) + " per withdrawal)", -1, atmFees, "DR"));

@@ -8,7 +8,16 @@ import java.time.format.DateTimeFormatter;
 import org.jpos.iso.ISOException;
 import org.jpos.iso.ISOMsg;
 
-/** Builds the requests a terminal or acquirer sends. Each message gets the next STAN (DE 11). */
+/**
+ * Builds the requests a terminal or acquirer sends. Each message gets the next STAN (DE 11).
+ *
+ * Every 0100 carries DE 60 in a 2-character practice layout, modelled on the
+ * Mastercard flags in DE 48 subelement 61:
+ *   position 1  partial approval supported by the terminal (0 / 1)
+ *   position 2  final authorization (0 / 1)
+ * A preauthorization is marked with DE 25 = 06 instead (ISO 8583:1987 POS
+ * condition code "preauthorization request").
+ */
 final class MessageFactory {
 
     static final String ACQUIRER_ID = "400001";
@@ -32,6 +41,66 @@ final class MessageFactory {
     /** 0100 purchase authorization (dual message: places a hold, money moves at clearing). */
     ISOMsg purchase(String pan, String expiry, long amount, String pin) throws ISOException {
         return cardTransaction("0100", "000000", "5411", pan, expiry, amount, pin);
+    }
+
+    /** 0100 purchase from a terminal that can take a partial approval (DE 60 position 1 = 1). */
+    ISOMsg purchaseWithPartialApproval(String pan, String expiry, long amount, String pin) throws ISOException {
+        ISOMsg m = purchase(pan, expiry, amount, pin);
+        m.set(60, "11");
+        return m;
+    }
+
+    /** 0100 preauthorization for an estimated amount, e.g. a hotel check-in: DE 25 = 06, MCC 7011. */
+    ISOMsg preauthorization(String pan, String expiry, long amount, String pin) throws ISOException {
+        ISOMsg m = cardTransaction("0100", "000000", "7011", pan, expiry, amount, pin);
+        m.set(25, "06");
+        m.set(60, "00");
+        return m;
+    }
+
+    /**
+     * 0100 incremental preauthorization: adds to an approved preauthorization,
+     * which DE 90 points to. Zero amount only extends the chargeback protection period.
+     * (Mastercard links these with the Trace ID in DE 48 SE 63; this practice host uses DE 90.)
+     */
+    ISOMsg incrementalPreauthorization(ISOMsg original, long amount) throws ISOException {
+        ISOMsg m = cardTransaction("0100", "000000", original.getString(18), original.getString(2),
+                original.hasField(14) ? original.getString(14) : null, amount, null);
+        m.set(25, "06");
+        m.set(60, "00");
+        m.set(90, originalData(original));
+        return m;
+    }
+
+    /**
+     * 0220 completion advice with the final amount, for a preauthorization or a
+     * final authorization. Here it stands in for the clearing record.
+     */
+    ISOMsg completion(ISOMsg original, long finalAmount) throws ISOException {
+        ISOMsg m = base("0220");
+        for (int field : new int[] {2, 3, 18, 22, 25, 32, 37, 41, 42, 43, 49}) {
+            if (original.hasField(field)) {
+                m.set(field, original.getString(field));
+            }
+        }
+        m.set(4, String.format("%012d", finalAmount));
+        m.set(90, originalData(original));
+        return m;
+    }
+
+    /** 0100 refund authorization (DE 3 = 20). Refunds are final authorizations and need no PIN. */
+    ISOMsg refund(String pan, String expiry, long amount) throws ISOException {
+        return cardTransaction("0100", "200000", "5411", pan, expiry, amount, null);
+    }
+
+    /**
+     * 0200 purchase with cash back: DE 3 = 09, DE 4 = purchase + cash,
+     * DE 54 = the cash part (account type 00, amount type 40 = cash back).
+     */
+    ISOMsg purchaseWithCashback(String pan, String expiry, long purchase, long cash, String pin) throws ISOException {
+        ISOMsg m = cardTransaction("0200", "090000", "5411", pan, expiry, purchase + cash, pin);
+        m.set(54, String.format("0040%sC%012d", Iso.INR, cash));
+        return m;
     }
 
     /** 0200 ATM cash withdrawal (single message: authorizes and posts in one go). */
@@ -111,12 +180,17 @@ final class MessageFactory {
             }
         }
         m.set(39, reason);
-        m.set(90, original.getMTI() + original.getString(11) + original.getString(7)
-                + String.format("%011d", Long.parseLong(original.getString(32))) + "00000000000");
+        m.set(90, originalData(original));
         if (keepAmount != null) {
             m.set(95, String.format("%012d%012dC%08dC%08d", keepAmount, keepAmount, 0, 0));
         }
         return m;
+    }
+
+    /** DE 90: original MTI (4) + STAN (6) + DE 7 (10) + acquirer ID (11) + forwarding ID (11). */
+    private static String originalData(ISOMsg original) throws ISOException {
+        return original.getMTI() + original.getString(11) + original.getString(7)
+                + String.format("%011d", Long.parseLong(original.getString(32))) + "00000000000";
     }
 
     private ISOMsg cardTransaction(String mti, String processingCode, String mcc, String pan, String expiry,
@@ -142,6 +216,9 @@ final class MessageFactory {
         m.set(49, Iso.INR);
         if (pin != null) {
             m.set(52, PinBlock.encode(pin, pan));
+        }
+        if ("0100".equals(mti)) {
+            m.set(60, "01"); // final authorization, no partial approval support
         }
         return m;
     }

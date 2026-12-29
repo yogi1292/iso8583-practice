@@ -25,6 +25,15 @@ import org.jpos.iso.ISOMsg;
  * Checks run in the order a real issuer host typically runs them: message
  * format, duplicates, card lookup, card status, expiry, processing code, PIN,
  * international use, then amount, limit and funds.
+ *
+ * It also follows a few Mastercard Transaction Processing Rules (June 2025),
+ * simplified for practice:
+ *   - an 0100 above zero must be a preauthorization or a final authorization (Asia/Pacific);
+ *   - a preauthorization can be increased (incremental) and completed for less;
+ *   - a final authorization must be completed for exactly the authorized amount;
+ *   - refunds are authorized online and never answered 51 or 10;
+ *   - purchase with cash back (DE 3 = 09) needs a PIN, and 87 approves the purchase only;
+ *   - partial approval (10) for purchases, never for cash.
  */
 final class AuthEngine {
 
@@ -48,6 +57,9 @@ final class AuthEngine {
     /** Billing amount and fee of the request being handled, for the log. */
     private long currentBilled;
     private long currentFee;
+
+    /** Practice maximum cash back per purchase with cash back. Real limits come from RBI circulars and the scheme. */
+    static final long MAX_CASHBACK = 2_000_00;
 
     /** A purchase or withdrawal of exactly this amount is answered late, to simulate a timeout. */
     private long slowAmount = 777_00;
@@ -96,6 +108,8 @@ final class AuthEngine {
                 return financial(req, false);
             case "0200":
                 return financial(req, true);
+            case "0220":
+                return completion(req);
             case "0400":
             case "0420":
                 return reversal(req);
@@ -153,8 +167,14 @@ final class AuthEngine {
         }
 
         String type = req.getString(3).substring(0, 2);
-        if (!type.equals("00") && !type.equals("01") && !type.equals("31")) {
+        if (!java.util.Set.of("00", "01", "09", "20", "31").contains(type)) {
             return decline(req, "12", "processing code " + type + " is not supported by this host");
+        }
+        if (type.equals("09") && !posts) {
+            return decline(req, "12", "purchase with cash back is sent as an 0200 (single message) on this host");
+        }
+        if (type.equals("20") && posts) {
+            return decline(req, "12", "refunds are sent as an 0100 authorization on this host");
         }
 
         if (card.wrongPinTries >= 3) {
@@ -170,8 +190,10 @@ final class AuthEngine {
                 return decline(req, "55", "wrong PIN (try " + card.wrongPinTries + " of 3)");
             }
             card.wrongPinTries = 0;
-        } else if (!type.equals("00")) {
-            return decline(req, "55", "this transaction needs a PIN but DE 52 is missing");
+        } else if (!type.equals("00") && !type.equals("20")) {
+            // Refunds need no PIN: an issuer must not decline a refund only because the PIN is missing.
+            return decline(req, "55", "this transaction needs a PIN but DE 52 is missing"
+                    + (type.equals("09") ? " (cash back always needs a CVM, even for contactless)" : ""));
         }
 
         // International: a foreign currency in DE 49, or a merchant outside India in DE 19.
@@ -192,8 +214,47 @@ final class AuthEngine {
         }
 
         long amount = Long.parseLong(req.getString(4));
+        boolean preauth = !posts && "06".equals(req.hasField(25) ? req.getString(25) : "");
+        String flags = req.hasField(60) ? req.getString(60) : "";
+        boolean partialSupported = flags.length() >= 1 && flags.charAt(0) == '1';
+        boolean finalAuth = flags.length() >= 2 && flags.charAt(1) == '1';
+
+        if (preauth && req.hasField(90)) {
+            return incremental(req, card, amount, foreignCurrency || crossBorder);
+        }
         if (amount <= 0) {
             return decline(req, "13", "amount must be more than zero");
+        }
+        if (!posts && !preauth && !finalAuth) {
+            return decline(req, "30", "format error: in the Asia/Pacific region an authorization above zero must be a "
+                    + "preauthorization (DE 25 = 06) or a final authorization (DE 60 position 2 = 1)");
+        }
+        if (type.equals("20")) {
+            return refund(req, card, amount, foreignCurrency || crossBorder);
+        }
+        long cashback = 0;
+        if (type.equals("09")) {
+            if (foreignCurrency || crossBorder) {
+                return decline(req, "12", "purchase with cash back is face-to-face and domestic on this host");
+            }
+            cashback = cashbackAmount(req);
+            if (cashback < 0) {
+                return decline(req, "30", "format error: purchase with cash back needs the cash amount in DE 54 (amount type 40)");
+            }
+            if (cashback > amount) {
+                return decline(req, "13", "cash back in DE 54 (INR " + Iso.inr(cashback) + ") is more than the total in DE 4");
+            }
+            if (cashback > MAX_CASHBACK) {
+                return decline(req, "61", "cash back INR " + Iso.inr(cashback) + " is over the practice limit of INR "
+                        + Iso.inr(MAX_CASHBACK) + " per transaction");
+            }
+            if (!card.cashbackAllowed) {
+                long purchaseOnly = amount - cashback;
+                if (purchaseOnly == 0) {
+                    return decline(req, "57", "this card cannot get cash at a POS terminal");
+                }
+                return approvePurchaseOnly(req, card, purchaseOnly, cashback);
+            }
         }
 
         long billed;
@@ -224,7 +285,14 @@ final class AuthEngine {
         if (billed > card.perTxnLimit) {
             return decline(req, "61", "INR " + Iso.inr(billed) + " is over the per-transaction limit of INR " + Iso.inr(card.perTxnLimit));
         }
+        if (total > card.available() && type.equals("00") && !posts && partialSupported && fee == 0
+                && card.available() > 0) {
+            return partialApproval(req, card, preauth);
+        }
         if (total > card.available()) {
+            if (partialSupported && (type.equals("01") || type.equals("09"))) {
+                pricing += "; no partial approval: cash must be approved or declined for the full amount";
+            }
             return decline(req, "51", "insufficient funds: needs INR " + Iso.inr(total) + " [" + pricing + "], available INR "
                     + Iso.inr(card.available()));
         }
@@ -240,13 +308,165 @@ final class AuthEngine {
         ISOMsg resp = respond(req, "00");
         resp.set(38, authCode);
         resp.set(54, balances(card));
-        String reason = (posts ? "approved, ledger debited" : "approved, hold placed") + " INR " + Iso.inr(total)
+        String kind = preauth ? "preauthorization approved (estimated amount, clear within 30 days), "
+                : type.equals("09") ? "purchase with cash back approved (cash INR " + Iso.inr(cashback) + "), "
+                : !posts ? "final authorization approved (must clear for exactly this amount within 4 days in India), " : "";
+        String reason = kind + (posts ? "approved, ledger debited" : "approved, hold placed") + " INR " + Iso.inr(total)
                 + " [" + pricing + "]; available now INR " + Iso.inr(card.available());
         long delay = amount == slowAmount ? slowDelayMs : 0;
         if (delay > 0) {
             reason += "; replying " + delay + " ms late (timeout test)";
         }
         return new Outcome(resp, reason, delay);
+    }
+
+    /** The cash part of a purchase with cash back: the DE 54 entry with amount type 40, or -1 when absent. */
+    private static long cashbackAmount(ISOMsg req) {
+        String de54 = req.hasField(54) ? req.getString(54) : "";
+        for (int i = 0; i + 20 <= de54.length(); i += 20) {
+            String entry = de54.substring(i, i + 20);
+            if (entry.startsWith("40", 2)) {
+                return Long.parseLong(entry.substring(8));
+            }
+        }
+        return -1;
+    }
+
+    /** 87: the card cannot get cash back, so only the purchase part is approved and posted. DE 4 carries that amount. */
+    private Outcome approvePurchaseOnly(ISOMsg req, Card card, long purchaseOnly, long cashback) throws ISOException {
+        if (purchaseOnly > card.available()) {
+            return decline(req, "51", "insufficient funds even for the purchase part: needs INR " + Iso.inr(purchaseOnly)
+                    + ", available INR " + Iso.inr(card.available()));
+        }
+        card.ledger -= purchaseOnly;
+        currentBilled = purchaseOnly;
+        String authCode = authCode();
+        Transaction txn = new Transaction(req, authCode, true, purchaseOnly, 0);
+        txn.txnAmount = purchaseOnly;
+        approved.put(req.getMTI() + req.getString(11) + req.getString(7), txn);
+        ISOMsg resp = respond(req, "87");
+        resp.set(4, String.format("%012d", purchaseOnly));
+        resp.unset(54);
+        resp.set(38, authCode);
+        resp.set(54, balances(card));
+        return new Outcome(resp, "purchase approved, cash back refused: this card cannot get cash at a POS terminal; posted INR "
+                + Iso.inr(purchaseOnly) + " (DE 4 in the response), the merchant must not hand over INR " + Iso.inr(cashback)
+                + "; available now INR " + Iso.inr(card.available()), 0);
+    }
+
+    /** 10: the terminal supports partial approval, so approve what the card can cover. DE 4 carries the approved amount. */
+    private Outcome partialApproval(ISOMsg req, Card card, boolean preauth) throws ISOException {
+        long requested = Long.parseLong(req.getString(4));
+        long approvedAmount = card.available();
+        card.holds += approvedAmount;
+        currentBilled = approvedAmount;
+        String authCode = authCode();
+        Transaction txn = new Transaction(req, authCode, false, approvedAmount, 0);
+        txn.txnAmount = approvedAmount;
+        approved.put(req.getMTI() + req.getString(11) + req.getString(7), txn);
+        ISOMsg resp = respond(req, "10");
+        resp.set(4, String.format("%012d", approvedAmount));
+        resp.set(38, authCode);
+        resp.set(54, balances(card));
+        return new Outcome(resp, "partial approval: INR " + Iso.inr(approvedAmount) + " of INR " + Iso.inr(requested)
+                + " approved and held (DE 4 in the response); the cardholder pays the remaining INR "
+                + Iso.inr(requested - approvedAmount) + " another way" + (preauth ? "" : "; a later reversal may not keep more than the approved amount"), 0);
+    }
+
+    /** Incremental preauthorization: DE 90 points to the original preauthorization; the amount is added to it. */
+    private Outcome incremental(ISOMsg req, Card card, long amount, boolean international) throws ISOException {
+        String de90 = req.getString(90);
+        Transaction txn = de90.length() >= 20 ? approved.get(de90.substring(0, 20)) : null;
+        if (txn == null || !txn.preauth || !txn.pan.equals(card.pan)) {
+            return decline(req, "25", "incremental preauthorization: DE 90 does not point to an approved preauthorization on this card");
+        }
+        if (txn.reversed || txn.settled || txn.completed) {
+            return decline(req, "12", "incremental preauthorization: the original is already reversed, completed or settled");
+        }
+        if (international || !Iso.INR.equals(txn.txnCurrency)) {
+            return decline(req, "12", "this practice host takes incremental preauthorizations in INR only");
+        }
+        if (amount < 0) {
+            return decline(req, "13", "amount must not be negative");
+        }
+        if (amount > card.available()) {
+            return decline(req, "51", "insufficient funds for the increase: needs INR " + Iso.inr(amount) + ", available INR "
+                    + Iso.inr(card.available()));
+        }
+        card.holds += amount;
+        txn.txnAmount += amount;
+        txn.billed += amount;
+        currentBilled = amount;
+        ISOMsg resp = respond(req, "00");
+        resp.set(38, txn.authCode);
+        resp.set(54, balances(card));
+        String reason = amount == 0
+                ? "zero-amount incremental preauthorization: total stays INR " + Iso.inr(txn.txnAmount)
+                        + ", the 30-day chargeback protection period starts again"
+                : "incremental preauthorization: +INR " + Iso.inr(amount) + ", total authorized now INR " + Iso.inr(txn.txnAmount)
+                        + "; available now INR " + Iso.inr(card.available());
+        return new Outcome(resp, reason, 0);
+    }
+
+    /**
+     * Refund authorization (0100, DE 3 = 20). Mastercard: the issuer should
+     * approve while the account is open, must not answer 51 or 10, and should
+     * show it as a pending credit until the clearing record arrives. Here the
+     * credit posts at the end-of-day cutover.
+     */
+    private Outcome refund(ISOMsg req, Card card, long amount, boolean international) throws ISOException {
+        if (international) {
+            return decline(req, "12", "this practice host takes refunds in INR at Indian merchants only");
+        }
+        currentBilled = amount;
+        String authCode = authCode();
+        approved.put(req.getMTI() + req.getString(11) + req.getString(7), new Transaction(req, authCode, false, amount, 0));
+        ISOMsg resp = respond(req, "00");
+        resp.set(38, authCode);
+        resp.set(54, balances(card));
+        return new Outcome(resp, "refund approved: INR " + Iso.inr(amount) + " is a pending credit; it posts when the clearing "
+                + "record arrives (at the cutover here), so available stays INR " + Iso.inr(card.available())
+                + ". Refunds are never answered 51 or 10.", 0);
+    }
+
+    /**
+     * 0220 completion advice: fixes the final amount of a preauthorization or a
+     * final authorization before clearing. DE 90 points to the original.
+     */
+    private Outcome completion(ISOMsg req) throws ISOException {
+        if (!req.hasField(90) || req.getString(90).length() < 20 || !req.hasField(4)) {
+            return decline(req, "30", "format error: a completion needs DE 4 (final amount) and DE 90 (original data elements)");
+        }
+        Transaction txn = approved.get(req.getString(90).substring(0, 20));
+        if (txn == null || txn.posted || txn.refund) {
+            return decline(req, "25", "no approved preauthorization or final authorization matches DE 90");
+        }
+        if (txn.reversed || txn.settled || txn.completed) {
+            return decline(req, "12", "the original is already reversed, completed or settled");
+        }
+        if (!Iso.INR.equals(txn.txnCurrency) || txn.fee != 0) {
+            return decline(req, "12", "this practice host completes INR domestic transactions only");
+        }
+        long finalAmount = Long.parseLong(req.getString(4));
+        Card card = cards.find(txn.pan);
+        if (txn.preauth) {
+            if (finalAmount > txn.txnAmount) {
+                return decline(req, "13", "completion INR " + Iso.inr(finalAmount) + " is more than the total authorized INR "
+                        + Iso.inr(txn.txnAmount) + "; ask for an incremental preauthorization first");
+            }
+        } else if (finalAmount != txn.txnAmount) {
+            return decline(req, "13", "a final authorization must be completed for exactly the authorized amount (INR "
+                    + Iso.inr(txn.txnAmount) + "), not INR " + Iso.inr(finalAmount));
+        }
+        long release = txn.txnAmount - finalAmount;
+        card.holds -= release;
+        txn.txnAmount = finalAmount;
+        txn.billed = finalAmount;
+        txn.completed = true;
+        currentBilled = finalAmount;
+        return new Outcome(respond(req, "00"), "completion: final amount INR " + Iso.inr(finalAmount)
+                + (release > 0 ? ", excess hold of INR " + Iso.inr(release) + " released" : ", same as authorized")
+                + "; it clears at the cutover; available now INR " + Iso.inr(card.available()), 0);
     }
 
     /**
@@ -278,6 +498,13 @@ final class AuthEngine {
         }
 
         Card card = cards.find(txn.pan);
+        if (txn.refund) {
+            txn.txnAmount = keep;
+            txn.billed = keep;
+            txn.reversed = keep == 0;
+            return new Outcome(respond(req, "00"), (keep == 0 ? "refund reversed: the pending credit is cancelled"
+                    : "refund reduced to INR " + Iso.inr(keep)) + "; balances do not change because the credit had not posted", 0);
+        }
         long before = txn.total();
         long newBilled = scale(txn.billed, keep, txn.txnAmount);
         long newFee = scale(txn.fee, keep, txn.txnAmount);
@@ -308,8 +535,8 @@ final class AuthEngine {
         int sequence = cutoversByDate.merge(date, 1, Integer::sum);
         List<Transaction> open = new ArrayList<>();
         for (Transaction t : approved.values()) {
-            if (!t.settled && !t.reversed && t.txnAmount > 0) {
-                open.add(t);
+            if (!t.settled && !t.reversed && t.txnAmount > 0 && !(t.preauth && !t.completed)) {
+                open.add(t); // an open preauthorization waits for its completion
             }
         }
         List<Path> files;
@@ -318,7 +545,12 @@ final class AuthEngine {
         } catch (IOException e) {
             return decline(req, "96", "could not write the end-of-day files: " + e.getMessage());
         }
-        open.forEach(t -> t.settled = true);
+        for (Transaction t : open) {
+            t.settled = true;
+            if (t.refund) {
+                cards.find(t.pan).ledger += t.billed; // the refund's clearing record has arrived: post the credit
+            }
+        }
         log.clear();
         StringBuilder reason = new StringBuilder("end-of-day cutover: business date " + date + " closed, "
                 + open.size() + " transactions settled, files written to " + outputDir.toAbsolutePath() + ":");

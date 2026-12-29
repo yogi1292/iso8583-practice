@@ -13,6 +13,8 @@ final class Card {
     final long perTxnLimit;
     /** False means the cardholder has turned off use abroad and in foreign currency. */
     final boolean internationalEnabled;
+    /** False for cards that may not get cash at a POS terminal (purchase with cash back is debit only). */
+    final boolean cashbackAllowed;
 
     /** Posted balance. Changes only when money actually moves. */
     long ledger;
@@ -22,6 +24,11 @@ final class Card {
 
     Card(String label, String pan, String expiry, String pin, Status status, long ledger, long perTxnLimit,
             boolean internationalEnabled) {
+        this(label, pan, expiry, pin, status, ledger, perTxnLimit, internationalEnabled, true);
+    }
+
+    Card(String label, String pan, String expiry, String pin, Status status, long ledger, long perTxnLimit,
+            boolean internationalEnabled, boolean cashbackAllowed) {
         this.label = label;
         this.pan = pan;
         this.expiry = expiry;
@@ -30,6 +37,7 @@ final class Card {
         this.ledger = ledger;
         this.perTxnLimit = perTxnLimit;
         this.internationalEnabled = internationalEnabled;
+        this.cashbackAllowed = cashbackAllowed;
     }
 
     long available() {
