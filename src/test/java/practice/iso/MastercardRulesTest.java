@@ -182,9 +182,11 @@ class MastercardRulesTest {
     @DisplayName("A partially approved purchase cannot keep more than the approved amount in a partial reversal")
     void partialReversalOfPartialApproval() throws Exception {
         ISOMsg req = factory.purchaseWithPartialApproval(VISA_LOW, EXPIRY, 1_000_00, null);
-        assertEquals("10", code(client.send(req, TIMEOUT_MS)));
-        assertEquals("13", code(client.send(factory.reversal(req, 600_00L, "17"), TIMEOUT_MS)), "only INR 500.00 was approved");
-        assertEquals("00", code(client.send(factory.reversal(req, 300_00L, "17"), TIMEOUT_MS)));
+        ISOMsg resp = client.send(req, TIMEOUT_MS);
+        assertEquals("10", code(resp));
+        // On Visa the reversal's DE 4 is the approved amount (INR 500.00), so DE 95 = 600 is more than DE 4
+        assertEquals("13", code(client.send(factory.reversalOfPartialApproval(req, resp, 600_00L, "17"), TIMEOUT_MS)), "only INR 500.00 was approved");
+        assertEquals("00", code(client.send(factory.reversalOfPartialApproval(req, resp, 300_00L, "17"), TIMEOUT_MS)));
         assertEquals(200_00, balance(VISA_LOW, "4321", "02"));
     }
 

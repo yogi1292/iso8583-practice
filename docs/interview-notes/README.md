@@ -15,12 +15,16 @@ Each note starts with its version and the date it last changed. A note's version
 | [07-atm-end-to-end.md](07-atm-end-to-end.md) | 1.1 (29 Dec 2026) | ATM transaction end to end: flow, files, recon, settlement, accounting, exceptions, with [block](../diagrams/atm-block.png) and [flow](../diagrams/atm-flow.png) diagrams |
 | [08-mastercard-tpr-key-rules.md](08-mastercard-tpr-key-rules.md) | 1.1 (29 Dec 2026) | Mastercard Transaction Processing Rules: key points for POS and ATM (preauth, final auth, refunds, cash back, partial approval, reversals) |
 | [09-glossary.md](09-glossary.md) | 1.1 (30 Dec 2026) | Glossary: every abbreviation (NDC, DDC, TPK, ZPK, EJ, NFS, NTSL, STIP...) with its meaning and a use case |
-| [10-rupay-and-switch-operations.md](10-rupay-and-switch-operations.md) | 1.0 (30 Dec 2026) | RuPay and switch operations: timeouts, stand-in reasons, repeats, keys and key exchange, MAC, issuer compliance, chip on the issuer host, NIV certification, back-office files (BIN, T057, CTF), accounting |
+| [10-rupay-and-switch-operations.md](10-rupay-and-switch-operations.md) | 1.1 (30 Dec 2026) | RuPay and switch operations: timeouts, stand-in reasons, repeats, keys and key exchange, MAC, issuer compliance, chip on the issuer host, NIV certification, back-office files (BIN, T057, CTF), accounting |
+| [11-visanet-field-guide.md](11-visanet-field-guide.md) | 1.0 (30 Dec 2026) | VisaNet field guide: encoding, matching, every key field, DE 39 and DE 44 codes, reversals, network management, file maintenance, chip fields, compared with RuPay, Mastercard and the simulator |
 
 ## Change history
 
 | Date | Document | Version | What changed |
 |---|---|---|---|
+| 30 Dec 2026 | 11 VisaNet field guide | 1.0 | New: from VisaNet authorization-only spec chapters 1–4 |
+| 30 Dec 2026 | 10 RuPay and switch operations | 1.1 | Link to note 11 for the Visa field rules |
+| 30 Dec 2026 | 05 Euronet interview prep | 1.4 | Simulator talking point: Visa field rules, 68 tests; link to note 11 |
 | 30 Dec 2026 | 10 RuPay and switch operations | 1.0 | New: from the RuPay switching, MAC, chip and test plan specs, NIV guide, Mastercard CIS, VisaNet and back-office training |
 | 30 Dec 2026 | 09 Glossary | 1.1 | 25 new terms: ZAK, MAB, CSU, CVN, CVR, IAD, iCVD, qSPARC, DCF, PTLF, NIV, PIF, DeV/AV/IV, LMM, ARDEF, CTF, EP100A, JV, RGCS, T057, T067/T068, T112, TQR4, TTUM, VCR |
 | 30 Dec 2026 | 06 Visa and Mastercard clearing files | 1.1 | TC 05 TCR 0 checked against the BASE II manual (positions 145 and 146 split); TC 16 is not a refund; what a real incoming CTF contains; pointer to BIN and currency files |

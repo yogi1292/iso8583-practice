@@ -32,6 +32,8 @@ public final class Terminal {
 
     private ISOMsg lastRequest;
     private ISOMsg lastApproved;
+    /** The response to lastApproved: after a partial approval (10) or 87, its DE 4 is the amount to reverse. */
+    private ISOMsg lastApprovedResponse;
     /** The last approved preauthorization, for options 16 and 17. */
     private ISOMsg lastPreauth;
 
@@ -85,6 +87,7 @@ public final class Terminal {
                     case "22" -> rupayMac();
                     case "23" -> keyExchange();
                     case "24" -> repeatAuthorization();
+                    case "25" -> visaRules();
                     case "T" -> loadRates();
                     case "R" -> reconcile();
                     case "C" -> System.out.print("\n" + CardStore.sheet(cards));
@@ -114,7 +117,7 @@ public final class Terminal {
         System.out.println(" 7  Full reversal of the last approved transaction      0420");
         System.out.println(" 8  Partial reversal of the last approved transaction   0420 + DE 95");
         System.out.println(" 9  Resend the last request unchanged (duplicate test)");
-        System.out.println("10  Reverse a transaction that never happened (expect 25)");
+        System.out.println("10  Reverse a transaction that never happened (25; Visa 76)");
         System.out.println("11  International purchase in foreign currency   0100  DE 49, 6, 10, 51, 19");
         System.out.println("12  International ATM withdrawal (needs PIN)     0200  DE 49, 6, 10, 51, 19");
         System.out.println("13  DCC purchase abroad (cardholder picks currency)  0100  DE 49 = 356, DE 48");
@@ -132,6 +135,8 @@ public final class Terminal {
         System.out.println("22  RuPay purchase with a good, missing or wrong MAC  0100  DE 48 tag 099");
         System.out.println("23  Key exchange from the network: new ZPK or ZAK      0800  DE 70 = 184 / 185, DE 48");
         System.out.println("24  Repeat authorization of the last request (Visa)   0101");
+        System.out.println("--- Visa field rules (VisaNet chapter 4) ---");
+        System.out.println("25  Visa: account verification, ATM access fee, partial approval, reversal edits");
         System.out.println(" T  Load exchange rates from a Mastercard T057 file");
         System.out.println(" R  Reconciliation for today (run after 14 cutover)  EJ + AUTHLOG + clearing -> RECON file");
         System.out.println(" C  Show the test cards");
@@ -231,6 +236,7 @@ public final class Terminal {
             return;
         }
         lastApproved = req;
+        lastApprovedResponse = null;
         System.out.println();
         System.out.println("    What does the dispenser do?");
         System.out.println("    1  Dispenses all notes, the cardholder takes them (normal)");
@@ -352,6 +358,49 @@ public final class Terminal {
         send(factory.repeat(lastRequest));
     }
 
+    /** Option 25: the Visa field rules from the VisaNet spec, one at a time, on the Visa test cards. */
+    private void visaRules() throws Exception {
+        Card visa = cards.get(0);
+        Card visaLow = cards.get(1);
+        System.out.println("    1  Account verification: 0100, DE 4 = 0, DE 25 = 51 (expect 85, no hold)");
+        System.out.println("    2  ATM withdrawal INR 2,000 with an INR 20 access fee: DE 28 = D00002000, DE 4 = 2,020");
+        System.out.println("    3  ATM withdrawal without DE 28 (expect 30: VisaNet reject code 0308)");
+        System.out.println("    4  Partial approval on the low-balance card, then reverse it with DE 4 = the approved amount");
+        System.out.println("    5  Reversal carrying track 2 data (expect 30: VisaNet reject code 0699)");
+        switch (ask("    Which one", "1")) {
+            case "1" -> send(factory.accountVerification(visa.pan, visa.expiry));
+            case "2" -> {
+                ISOMsg req = factory.cashWithdrawalWithAccessFee(visa.pan, visa.expiry, 2_000_00, 20_00, visa.pin);
+                sendFinancial(req);
+                lastApprovedResponse = null;
+                System.out.println("    The ATM dispenses INR 2,000.00; the account is debited INR 2,020.00. Option 7 or 8 reverses it, with DE 63 = 2501-2504.");
+            }
+            case "3" -> {
+                ISOMsg req = factory.cashWithdrawal(visa.pan, visa.expiry, 1_000_00, visa.pin);
+                req.unset(28);
+                send(req);
+            }
+            case "4" -> {
+                ISOMsg req = factory.purchaseWithPartialApproval(visaLow.pan, visaLow.expiry, 1_000_00, null);
+                ISOMsg resp = send(req);
+                if (resp != null && "10".equals(resp.getString(39))) {
+                    System.out.println("    DE 54 decoded: " + describeBalances(resp.getString(54)) + "   (type 57 = original amount)");
+                    System.out.println("    Reversing with DE 4 = the approved INR " + Iso.inr(Long.parseLong(resp.getString(4))) + ".");
+                    send(factory.reversalOfPartialApproval(req, resp, null, "17"));
+                }
+            }
+            case "5" -> {
+                ISOMsg req = factory.purchase(visa.pan, visa.expiry, 300_00, null);
+                if (send(req) != null) {
+                    ISOMsg rev = factory.reversal(req, null, "17");
+                    rev.set(35, visa.pan + "D" + visa.expiry + "1010000000000");
+                    send(rev);
+                }
+            }
+            default -> System.out.println("    Pick 1-5.");
+        }
+    }
+
     /** Option T: Mastercard sends the T057 currency conversion rate file every day. */
     private void loadRates() throws IOException {
         Path file = Paths.get(ask("T057 file", "docs/sample-files/T057_PRACTICE_09012027_01.A001"));
@@ -450,6 +499,7 @@ public final class Terminal {
             client.send(factory.reversal(req, null, "68"), REVERSAL_TIMEOUT_MS);
         } else if (java.util.Set.of("00", "10", "87").contains(resp.getString(39))) {
             lastApproved = req;
+            lastApprovedResponse = resp;
         }
     }
 
@@ -464,7 +514,14 @@ public final class Terminal {
             System.out.println("Original amount: INR " + Iso.inr(original));
             keep = askAmount("Amount that should stay charged (INR)");
         }
-        send(factory.reversal(lastApproved, keep, "17"));
+        boolean partlyApproved = lastApprovedResponse != null && java.util.Set.of("10", "87").contains(lastApprovedResponse.getString(39));
+        if (partlyApproved) {
+            System.out.println("    The last transaction was approved for less (DE 39 = " + lastApprovedResponse.getString(39)
+                    + "), so the reversal's DE 4 is the approved INR " + Iso.inr(Long.parseLong(lastApprovedResponse.getString(4))) + ".");
+            send(factory.reversalOfPartialApproval(lastApproved, lastApprovedResponse, keep, "17"));
+        } else {
+            send(factory.reversal(lastApproved, keep, "17"));
+        }
     }
 
     private void resendLast() throws Exception {
@@ -481,6 +538,7 @@ public final class Terminal {
         ghost.set(11, "999999");
         ghost.set(7, "0101000000");
         System.out.println("Building a reversal for STAN 999999, DE 7 0101000000, which the issuer never approved.");
+        System.out.println("The first card is a Visa card, so expect 76 (unsolicited reversal); other schemes get 25.");
         send(factory.reversal(ghost, null, "17"));
     }
 

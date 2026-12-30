@@ -1,6 +1,6 @@
 # ISO 8583 practice simulator
 
-> **Version 1.4.0 · 30 Dec 2026** · see [Version history](#version-history)
+> **Version 1.5.0 · 30 Dec 2026** · see [Version history](#version-history)
 
 A small issuer host and terminal written in Java with jPOS. You can use it to practise card authorization testing on your own laptop:
 - Sign-on, purchases, cash withdrawals and balance inquiries
@@ -45,12 +45,13 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 58 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 68 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `MastercardRulesTest`: preauthorization, incremental and completion, final authorization, refunds, purchase with cash back, partial approval
 - `AtmAndBackOfficeTest`: balance inquiry codes 30 and 31, daily ATM limits, what the dispenser did (EJ and reversals), stand-in advices, reconciliation
 - `RuPayAndNetworkTest`: MAC test vectors and RuPay MAC checks, ZPK and ZAK exchange, fields not echoed, duplicate and late reversals, stand-in reasons, Visa 0101 repeats, the T057 rate file
+- `VisaRulesTest`: Visa account verification (85), partial approval with the original amount in DE 54, the ATM access fee in DE 28, and the Visa reversal edits (DE 4, DE 95, no track or PIN, DE 63 reason, 76)
 
 ## Test cards
 
@@ -88,7 +89,8 @@ The host keeps balances in memory, so restarting it resets every card. The schem
    - ATM cash (DE 3 = 01): the 6th withdrawal of the day gives **65**; going over INR 20,000 in a day gives **61**. A reversal gives the limit back
    - Billing amount plus issuer fees over the available balance gives **51**
 10. **Mastercard rules:** an 0100 that is neither a preauthorization nor a final authorization gives **30**; refunds, cash back, partial approval (**10**) and **87** are covered in "Mastercard rules (options 15 to 20)" below
-11. **Approve with 00:** DE 38 auth code, DE 54 balances. Like a RuPay issuer, the host leaves DE 14, 18, 22, 25, 35, 45, 52, 55, 61 and 63 out of every response
+11. **Visa rules (Visa cards only):** DE 25 = 51 with DE 4 = 0 is an account verification and gets **85** with no hold (with an amount: **30**); an ATM withdrawal without DE 28 (access fee) gets **30**. See "Visa field rules (option 25)" below
+12. **Approve with 00:** DE 38 auth code, DE 54 balances. Like a RuPay issuer, the host leaves DE 14, 18, 22, 25, 35, 45, 52, 55, 61 and 63 out of every response
     - A 0100 purchase **places a hold**: available drops, ledger does not (dual message)
     - A 0200 withdrawal **posts at once**: ledger and available both drop (single message)
 
@@ -100,11 +102,12 @@ Key exchange (0800, DE 70 = **184** new ZPK, **185** new ZAK): DE 48 = the new k
 
 Reversals (0400/0420) are matched to the original using DE 90:
 
-- Not found: **25**
+- Not found: **25**; Visa cards get **76** (unsolicited reversal)
 - Already reversed: **00**, and nothing changes (duplicate reversal). RuPay cards get **98** (duplicate reversal)
 - Already settled at the end-of-day cutover: **12**. After settlement the money has moved, so the correction is a refund or a chargeback, not a reversal. **RuPay is different:** an issuer may receive a reversal for up to 3 cutovers, so a RuPay reversal is accepted until 3 cutovers have passed
 - Full reversal: the hold is released (or, for a 0200, the money is credited back), including the issuer's fee
 - Partial reversal: DE 95 holds the amount that stays charged, in the transaction currency. The billing amount and fee are reduced in proportion
+- Visa reversals are also checked: DE 4 must be the authorized amount (the approved amount after a partial approval), DE 95 must be more than zero and less than DE 4, no DE 35, 45 or 52, and an ATM reversal's DE 63 must be 2501–2504. A failure gets **30**
 
 ## Scenarios to try from the terminal
 
@@ -127,7 +130,7 @@ Reversals (0400/0420) are matched to the original using DE 90:
 | Purchase, then option 9 (resend unchanged) | 00, then 94 |
 | Purchase INR 1,000, then option 7 (full reversal), then 7 again | 00, 0430 00, then 00 with nothing changed |
 | Purchase INR 1,000, then option 8 keeping INR 600 | Available goes back up by 400 |
-| Option 10 | 25 |
+| Option 10 | **76**: card 1 is a Visa card (other schemes get 25) |
 | **Purchase of exactly INR 777.00** | See "The timeout scenario" |
 
 ### International and DCC
@@ -218,6 +221,20 @@ RRN          PAN              CLEARING                   AUTHORIZED      CLEARED
 | Option T, then option 11 in USD | Rates now come from `docs/sample-files/T057_PRACTICE_09012027_01.A001`: USD 83.5000 instead of 84.0000 |
 
 How the MAC is built, the key exchange and the other rules come from the specs summarised in [note 10](docs/interview-notes/10-rupay-and-switch-operations.md).
+
+### Visa field rules (option 25)
+
+Option 25 opens a small menu on the Visa test cards:
+
+| Choice | Expect |
+|---|---|
+| 1 Account verification (DE 4 = 0, DE 25 = 51) | **85**, an auth code, no hold |
+| 2 ATM INR 2,000 with an INR 20 access fee | 00; DE 28 = D00002000, DE 4 = 2,020; the ledger drops INR 2,020. Then option 7 reverses it with DE 63 = 2501 |
+| 3 ATM withdrawal without DE 28 | **30** (VisaNet reject code 0308) |
+| 4 Partial approval on card 2, then its reversal | **10** with DE 54 type 57 = INR 1,000.00 (original amount); the reversal sends DE 4 = INR 500.00 and gets 00 |
+| 5 Purchase, then a reversal carrying track 2 | **30** (VisaNet reject code 0699) |
+
+Also try option 10 (expect **76**: the first card is a Visa card), and option 5 with dispenser choice 3 (partial dispense): the reversal carries DE 63 = **2504**. What each rule means is in [note 11](docs/interview-notes/11-visanet-field-guide.md).
 
 ### The timeout scenario
 
@@ -348,6 +365,7 @@ Details worth noticing:
 | 2-byte binary length header only | Network-specific headers |
 | Practice keys in clear in the code; PIN blocks under a ZPK; RuPay MAC with a ZAK; ZPK/ZAK exchange | Keys only inside an HSM; ZMK loaded from components; TPK to ZPK translation |
 | No EMV (DE 55) | ARQC validation, ARPC in the response |
+| Visa rules on Visa cards (85, DE 28, DE 54 type 57, reversal edits, 76) in the ASCII layout | VisaNet: BCD/EBCDIC, 22-byte header, reject codes in a reject header, transaction ID in 62.2 |
 | Practice exchange rates and fees, or a T057 file | Daily network rates, real interchange tables |
 | Terminal fills DE 6 and DE 10 | The network converts and adds them |
 | Pipe-delimited practice files | Fixed-width or binary files in each network's format |
@@ -370,7 +388,7 @@ Each one is a small, realistic change. Write a JUnit test for it first, then cha
 
 You can say something like:
 
-> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. On the ATM side it handles daily cash limits, partial dispense and dispenser faults with the right reversals, and cash the customer didn't take, which must not be auto-reversed. It accepts stand-in advices (0120 and 0121 repeats), and an end-of-day reconciliation job matches the ATM journal, the issuer log and the clearing files by RRN. On the network side it follows the RuPay spec: a MAC in DE 48 tag 099 with the ZAK, online ZPK and ZAK exchange checked by key check values, PIN blocks encrypted under the ZPK, 98 for duplicate reversals and late reversals for 3 cutovers. I automated 58 scenarios with JUnit over TCP."
+> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. On the ATM side it handles daily cash limits, partial dispense and dispenser faults with the right reversals, and cash the customer didn't take, which must not be auto-reversed. It accepts stand-in advices (0120 and 0121 repeats), and an end-of-day reconciliation job matches the ATM journal, the issuer log and the clearing files by RRN. On the network side it follows the RuPay spec: a MAC in DE 48 tag 099 with the ZAK, online ZPK and ZAK exchange checked by key check values, PIN blocks encrypted under the ZPK, 98 for duplicate reversals and late reversals for 3 cutovers. For Visa it follows the VisaNet field rules: account verification with 85, the ATM access fee in DE 28, the original amount in DE 54 on a partial approval, the reversal edits on DE 4 and DE 95, ATM reversal reasons 2501–2504, and 76 for a reversal with no original. I automated 68 scenarios with JUnit over TCP."
 
 Then be ready to explain any field, response code, scenario or file in this README.
 
@@ -400,6 +418,7 @@ src/test/java/practice/iso/
   InternationalAndFilesTest.java  11 international, DCC and file scenarios
   MastercardRulesTest.java        12 Mastercard rules scenarios
   RuPayAndNetworkTest.java        11 RuPay, key, MAC and network scenarios
+  VisaRulesTest.java              10 Visa field rule scenarios
   AtmAndBackOfficeTest.java       9 ATM, stand-in and reconciliation scenarios
 ```
 
@@ -407,6 +426,7 @@ src/test/java/practice/iso/
 
 | Version | Date | What changed |
 |---|---|---|
+| 1.5.0 | 30 Dec 2026 | Visa field rules from the VisaNet spec: account verification (85), partial approval with DE 54 type 57, ATM access fee in DE 28, reversal edits (DE 4 = authorized amount, DE 95, no track or PIN), ATM reversal reasons 2501–2504 in DE 63, 76 for an unmatched Visa reversal. Option 25. 68 tests |
 | 1.4.0 | 30 Dec 2026 | RuPay and network rules: MAC (DE 48 tag 099, 89), ZPK/ZAK exchange (184/185, KCV, 63), PIN blocks under the ZPK, no echo of sensitive fields, duplicate reversal 98, late RuPay reversals, stand-in reasons in DE 60, Visa 0101 repeats, T057 rate file. Options 22, 23, 24, T. 58 tests |
 | 1.3.0 | 29 Dec 2026 | Balance inquiry 30 and 31, ATM dispenser outcomes and EJ, daily ATM limits (61, 65), stand-in advices 0120/0121, reconciliation job. Options 21 and R. 47 tests |
 | 1.2.0 | 29 Dec 2026 | Mastercard Transaction Processing Rules: preauthorization, incremental, completion, final authorization, refunds, cash back (87), partial approval (10). Options 15 to 20. 38 tests |

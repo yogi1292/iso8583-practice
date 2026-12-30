@@ -49,6 +49,16 @@ import org.jpos.iso.ISOMsg;
  *
  * Visa repeat authorizations (0101) are matched to the original; a repeat of a
  * request already processed gets 94, a repeat of one never received is processed as new.
+ *
+ * Other Visa rules (VisaNet authorization-only specification, chapter 4), for Visa cards only:
+ *   - account verification: DE 4 = 0 with DE 25 = 51 is answered 85, no hold; DE 25 = 51 with an amount is a format error;
+ *   - a partial approval (10) carries the original amount in DE 54 (amount type 57);
+ *   - every ATM cash withdrawal carries DE 28 (access fee, C/D + 8 digits, zeros if no fee); DE 4 includes the fee;
+ *   - a reversal's DE 4 is the authorized amount (the approved amount after a partial approval);
+ *   - a partial reversal's DE 95 must be more than zero and less than DE 4;
+ *   - a reversal carries no track data (DE 35, 45) and no PIN (DE 52);
+ *   - an ATM reversal gives its reason in DE 63 (63.3): 2501-2503 for a full reversal, 2504 for a partial dispense;
+ *   - a reversal that matches no original gets 76 (unsolicited reversal), which only VisaNet may send.
  */
 final class AuthEngine {
 
@@ -302,6 +312,30 @@ final class AuthEngine {
                     + " code): available INR " + Iso.inr(card.available()), 0);
         }
 
+        boolean visa = Scheme.fromPan(card.pan) == Scheme.VISA;
+        String condition = req.hasField(25) ? req.getString(25) : "";
+        if (visa && "51".equals(condition)) {
+            return accountVerification(req, card);
+        }
+        String atmFee = "";
+        if (visa && type.equals("01") && "6011".equals(req.hasField(18) ? req.getString(18) : "")) {
+            String de28 = req.hasField(28) ? req.getString(28) : "";
+            if (!de28.matches("[CD]\\d{8}")) {
+                return decline(req, "30", "format error: a Visa ATM withdrawal needs DE 28 (access fee: C or D + 8 digits, zeros when there is no fee)"
+                        + (de28.isEmpty() ? "; it is missing" : "; got '" + de28 + "'") + ". VisaNet rejects this with reject code 0308");
+            }
+            long fee = Long.parseLong(de28.substring(1));
+            long requested = Long.parseLong(req.getString(4));
+            if (de28.charAt(0) == 'D' && fee >= requested) {
+                return decline(req, "13", "DE 28 access fee INR " + Iso.inr(fee) + " is not less than DE 4 INR " + Iso.inr(requested)
+                        + ": DE 4 must be the cash plus the fee");
+            }
+            long cashOut = de28.charAt(0) == 'D' ? requested - fee : requested + fee;
+            atmFee = fee == 0 ? "; DE 28 = " + de28 + " (no access fee)"
+                    : "; DE 28 = " + de28 + ": the ATM dispenses INR " + Iso.inr(cashOut) + ", DE 4 INR " + Iso.inr(requested)
+                            + " includes the access fee of INR " + Iso.inr(fee);
+        }
+
         long amount = Long.parseLong(req.getString(4));
         boolean preauth = !posts && "06".equals(req.hasField(25) ? req.getString(25) : "");
         String flags = req.hasField(60) ? req.getString(60) : "";
@@ -406,7 +440,7 @@ final class AuthEngine {
         if (cash) {
             card.cashToday += billed;
             card.cashCountToday++;
-            pricing += "; cash today INR " + Iso.inr(card.cashToday) + " in " + card.cashCountToday + " withdrawal(s)";
+            pricing += "; cash today INR " + Iso.inr(card.cashToday) + " in " + card.cashCountToday + " withdrawal(s)" + atmFee;
         }
         String authCode = authCode();
         approved.put(req.getMTI() + req.getString(11) + req.getString(7), new Transaction(req, authCode, posts, billed, fee));
@@ -438,6 +472,23 @@ final class AuthEngine {
         return -1;
     }
 
+    /**
+     * Visa account verification (DE 25 = 51): checks the card is good without
+     * taking any money. DE 4 must be zero; the answer is 85 (no reason to
+     * decline), with an auth code and no hold.
+     */
+    private Outcome accountVerification(ISOMsg req, Card card) throws ISOException {
+        long amount = Long.parseLong(req.getString(4));
+        if (amount != 0) {
+            return decline(req, "30", "format error: DE 25 = 51 (verification only) needs DE 4 = 0, got INR " + Iso.inr(amount)
+                    + ". VisaNet rejects this with reject code 0018");
+        }
+        ISOMsg resp = respond(req, "85");
+        resp.set(38, authCode());
+        return new Outcome(resp, "account verification (DE 25 = 51, DE 4 = 0): card is valid and active, answered 85 "
+                + "(no reason to decline); no hold placed, available stays INR " + Iso.inr(card.available()), 0);
+    }
+
     /** 87: the card cannot get cash back, so only the purchase part is approved and posted. DE 4 carries that amount. */
     private Outcome approvePurchaseOnly(ISOMsg req, Card card, long purchaseOnly, long cashback) throws ISOException {
         if (purchaseOnly > card.available()) {
@@ -449,6 +500,7 @@ final class AuthEngine {
         String authCode = authCode();
         Transaction txn = new Transaction(req, authCode, true, purchaseOnly, 0);
         txn.txnAmount = purchaseOnly;
+        txn.authorized = purchaseOnly;
         approved.put(req.getMTI() + req.getString(11) + req.getString(7), txn);
         ISOMsg resp = respond(req, "87");
         resp.set(4, String.format("%012d", purchaseOnly));
@@ -469,14 +521,18 @@ final class AuthEngine {
         String authCode = authCode();
         Transaction txn = new Transaction(req, authCode, false, approvedAmount, 0);
         txn.txnAmount = approvedAmount;
+        txn.authorized = approvedAmount;
         approved.put(req.getMTI() + req.getString(11) + req.getString(7), txn);
         ISOMsg resp = respond(req, "10");
         resp.set(4, String.format("%012d", approvedAmount));
         resp.set(38, authCode);
-        resp.set(54, balances(card));
+        boolean visa = Scheme.fromPan(card.pan) == Scheme.VISA;
+        // Visa: the original amount goes back in DE 54 with amount type 57
+        resp.set(54, balances(card) + (visa ? entry("57", requested) : ""));
         return new Outcome(resp, "partial approval: INR " + Iso.inr(approvedAmount) + " of INR " + Iso.inr(requested)
                 + " approved and held (DE 4 in the response); the cardholder pays the remaining INR "
-                + Iso.inr(requested - approvedAmount) + " another way" + (preauth ? "" : "; a later reversal may not keep more than the approved amount"), 0);
+                + Iso.inr(requested - approvedAmount) + " another way" + (preauth ? "" : "; a later reversal may not keep more than the approved amount")
+                + (visa ? "; Visa: DE 54 also carries the original amount (amount type 57), and a reversal must send DE 4 = the approved amount" : ""), 0);
     }
 
     /** Incremental preauthorization: DE 90 points to the original preauthorization; the amount is added to it. */
@@ -501,6 +557,7 @@ final class AuthEngine {
         }
         card.holds += amount;
         txn.txnAmount += amount;
+        txn.authorized += amount;
         txn.billed += amount;
         currentBilled = amount;
         ISOMsg resp = respond(req, "00");
@@ -567,6 +624,7 @@ final class AuthEngine {
         long release = txn.txnAmount - finalAmount;
         card.holds -= release;
         txn.txnAmount = finalAmount;
+        txn.authorized = finalAmount;
         txn.billed = finalAmount;
         txn.completed = true;
         currentBilled = finalAmount;
@@ -661,10 +719,32 @@ final class AuthEngine {
             return decline(req, "30", "format error: DE 90 (original data elements) is missing or short");
         }
         String de90 = req.getString(90);
+        boolean visa = req.hasField(2) && Scheme.fromPan(req.getString(2)) == Scheme.VISA;
+        if (visa) {
+            for (int field : new int[] {35, 45, 52}) {
+                if (req.hasField(field)) {
+                    return decline(req, "30", "format error: a Visa reversal must not carry DE " + field
+                            + (field == 52 ? " (PIN data; VisaNet reject code 0752)" : " (track data; VisaNet reject code 0699)"));
+                }
+            }
+        }
         Transaction txn = approved.get(de90.substring(0, 20));
         if (txn == null) {
-            return decline(req, "25", "no approved original matches DE 90 (MTI " + de90.substring(0, 4)
-                    + ", STAN " + de90.substring(4, 10) + ", DE 7 " + de90.substring(10, 20) + ")");
+            String where = "no approved original matches DE 90 (MTI " + de90.substring(0, 4)
+                    + ", STAN " + de90.substring(4, 10) + ", DE 7 " + de90.substring(10, 20) + ")";
+            if (visa) {
+                return decline(req, "76", "unsolicited reversal: " + where + ". On Visa this is 76, which only VisaNet sends "
+                        + "(an issuer must not use it)");
+            }
+            return decline(req, "25", where);
+        }
+        String visaNotes = "";
+        if (visa && !txn.reversed) {
+            Outcome bad = visaReversalEdits(req, txn);
+            if (bad != null) {
+                return bad;
+            }
+            visaNotes = visaAtmReason(req, txn);
         }
         if (txn.reversed) {
             if (txn.scheme == Scheme.RUPAY) {
@@ -717,8 +797,60 @@ final class AuthEngine {
         txn.reversed = keep == 0;
         String reason = late + (keep == 0 ? "full reversal" : "partial reversal, " + Iso.inr(keep) + " in the transaction currency stays charged")
                 + "; " + (txn.posted ? "credited back" : "hold released") + " INR " + Iso.inr(release)
-                + "; available now INR " + Iso.inr(card.available());
+                + "; available now INR " + Iso.inr(card.available()) + visaNotes;
         return new Outcome(respond(req, "00"), reason, 0);
+    }
+
+    /**
+     * Visa reversal edits: DE 4 must be the authorized amount (the approved
+     * amount after a partial approval), and a partial reversal's DE 95 must be
+     * more than zero and less than DE 4. VisaNet rejects these with reject code
+     * 0115; this host answers 30 (format error) so the test sees it.
+     */
+    private Outcome visaReversalEdits(ISOMsg req, Transaction txn) throws ISOException {
+        if (!req.hasField(4)) {
+            return decline(req, "30", "format error: a Visa reversal needs DE 4");
+        }
+        long de4 = Long.parseLong(req.getString(4));
+        if (de4 != txn.authorized) {
+            return decline(req, "30", "format error: a Visa reversal must carry DE 4 = the authorized amount INR " + Iso.inr(txn.authorized)
+                    + ", not INR " + Iso.inr(de4) + (txn.authorized < de4 ? " (after a partial approval, send the approved amount, not the requested one)" : ""));
+        }
+        if ("6011".equals(txn.mcc) && req.hasField(63) && !VISA_ATM_REVERSAL_REASONS.containsKey(req.getString(63))) {
+            return decline(req, "30", "format error: Visa ATM reversal reason DE 63 = " + req.getString(63)
+                    + " is not one of 2501-2504 (VisaNet reject code 0114)");
+        }
+        if (req.hasField(95)) {
+            long keep = Long.parseLong(req.getString(95).substring(0, 12));
+            if (keep == 0 || keep == de4) {
+                return decline(req, "30", "format error: in a Visa partial reversal DE 95 must be more than zero and less than DE 4 (got INR "
+                        + Iso.inr(keep) + "); for a full reversal leave DE 95 out. VisaNet reject code 0115");
+            }
+        }
+        return null;
+    }
+
+    /** Visa ATM reversal reasons in DE 63 (field 63.3). */
+    private static final Map<String, String> VISA_ATM_REVERSAL_REASONS = Map.of(
+            "2501", "transaction voided by customer", "2502", "transaction not completed",
+            "2503", "no confirmation from the point of service", "2504", "partial dispense (misdispense)");
+
+    /** Explains DE 63 of a Visa ATM reversal; not an error when missing, because VisaNet then sends 2501 to the issuer. */
+    private static String visaAtmReason(ISOMsg req, Transaction txn) {
+        if (!"6011".equals(txn.mcc)) {
+            return "";
+        }
+        boolean partial = req.hasField(95);
+        String code = req.hasField(63) ? req.getString(63) : "";
+        String meaning = VISA_ATM_REVERSAL_REASONS.get(code);
+        if (code.isEmpty()) {
+            return "; Visa ATM reversal with no reason in DE 63: VisaNet would send the issuer 2501";
+        }
+        if (partial != "2504".equals(code)) {
+            return "; Visa ATM reversal reason DE 63 = " + code + " (" + meaning + ") does not fit a "
+                    + (partial ? "partial reversal: use 2504" : "full reversal: use 2501, 2502 or 2503");
+        }
+        return "; Visa ATM reversal reason DE 63 = " + code + " (" + meaning + ")";
     }
 
     /**

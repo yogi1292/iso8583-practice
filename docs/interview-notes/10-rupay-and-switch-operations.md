@@ -1,6 +1,6 @@
 # RuPay and switch operations: timeouts, stand-in, keys, MAC, chip and back office
 
-> **Version 1.0 · 30 Dec 2026** · [change history](README.md#change-history)
+> **Version 1.1 · 30 Dec 2026** · [change history](README.md#change-history)
 
 What the network specs say about running an issuer or acquirer switch day to day, beyond "build a message, get a response". Written in my own words from the specs and training material listed below; nothing is copied, and no key values or card numbers from them appear here.
 
@@ -262,6 +262,8 @@ Rates have **7 implied decimals** and give units of the currency per 1 USD: 8350
 | Stand-in advice DE 60 reasons | 21 | `standInReason` |
 | Visa 0101 repeat: 94, or new, or 12 for ATM | 24 | `repeatAuthorization` |
 | T057 rate file | T | `t057Rates` |
+
+The Visa field rules (85, DE 28, DE 54 type 57, reversal edits, 76) are in option 25 and `VisaRulesTest`; see [note 11](11-visanet-field-guide.md).
 
 ## 13. Interview questions this answers
 

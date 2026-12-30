@@ -164,11 +164,14 @@ class IssuerScenariosTest {
     }
 
     @Test
-    @DisplayName("Reversal with no matching original gets 25")
+    @DisplayName("Reversal with no matching original gets 25 (Mastercard); Visa answers 76")
     void reversalWithoutOriginal() throws Exception {
-        ISOMsg ghost = factory.purchase(VISA, EXPIRY, 100_00, null);
+        ISOMsg ghost = factory.purchase("5200828282828210", EXPIRY, 100_00, null);
         ghost.set(11, "999999");
         assertEquals("25", code(client.send(factory.reversal(ghost, null, "17"), TIMEOUT_MS)));
+        ISOMsg visaGhost = factory.purchase(VISA, EXPIRY, 100_00, null);
+        visaGhost.set(11, "999998");
+        assertEquals("76", code(client.send(factory.reversal(visaGhost, null, "17"), TIMEOUT_MS)));
     }
 
     @Test

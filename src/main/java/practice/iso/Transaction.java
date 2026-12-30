@@ -30,6 +30,11 @@ final class Transaction {
 
     /** Amount in the transaction currency (DE 4), reduced by partial reversals. */
     long txnAmount;
+    /**
+     * The amount the issuer authorized, not changed by reversals. Visa: a
+     * reversal's DE 4 must equal it (after a partial approval, the approved amount).
+     */
+    long authorized;
     /** Amount in INR the cardholder is billed before issuer fees (DE 6, or DE 4 when the currency is INR). */
     long billed;
     /** Issuer fee in INR: forex markup or cross-border fee. */
@@ -60,6 +65,7 @@ final class Transaction {
         this.refund = req.getString(3).startsWith("20");
         this.scheme = Scheme.fromPan(pan);
         this.txnAmount = Long.parseLong(req.getString(4));
+        this.authorized = txnAmount;
         this.billed = billed;
         this.fee = fee;
     }

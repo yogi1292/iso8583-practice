@@ -169,9 +169,33 @@ final class MessageFactory {
         return m;
     }
 
-    /** 0200 ATM cash withdrawal (single message: authorizes and posts in one go). */
+    /**
+     * 0200 ATM cash withdrawal (single message: authorizes and posts in one go).
+     * A Visa withdrawal always carries DE 28 (access fee), zeros when there is no fee.
+     */
     ISOMsg cashWithdrawal(String pan, String expiry, long amount, String pin) throws ISOException {
         return cardTransaction("0200", "010000", "6011", pan, expiry, amount, pin);
+    }
+
+    /**
+     * 0200 ATM cash withdrawal with an access fee charged by the ATM owner
+     * (Visa DE 28 = D + fee). DE 4 = cash + fee: for INR 2,000 with a fee of
+     * INR 20, DE 4 = 2,020, the ATM dispenses 2,000 and the account is debited 2,020.
+     */
+    ISOMsg cashWithdrawalWithAccessFee(String pan, String expiry, long cash, long fee, String pin) throws ISOException {
+        ISOMsg m = cardTransaction("0200", "010000", "6011", pan, expiry, cash + fee, pin);
+        m.set(28, String.format("D%08d", fee));
+        return m;
+    }
+
+    /**
+     * 0100 Visa account verification: DE 4 = 0 and DE 25 = 51 (verification
+     * without authorization). The issuer answers 85 when there is no reason to decline.
+     */
+    ISOMsg accountVerification(String pan, String expiry) throws ISOException {
+        ISOMsg m = cardTransaction("0100", "000000", "5411", pan, expiry, 0, null);
+        m.set(25, "51");
+        return m;
     }
 
     /** 0200 balance inquiry with DE 3 = 310000. The balances come back in DE 54. */
@@ -248,7 +272,7 @@ final class MessageFactory {
      */
     ISOMsg reversal(ISOMsg original, Long keepAmount, String reason) throws ISOException {
         ISOMsg m = base("0420");
-        for (int field : new int[] {2, 3, 4, 6, 10, 12, 13, 18, 19, 22, 25, 32, 37, 41, 42, 43, 48, 49, 51}) {
+        for (int field : new int[] {2, 3, 4, 6, 10, 12, 13, 18, 19, 22, 25, 28, 32, 37, 41, 42, 43, 48, 49, 51}) {
             if (original.hasField(field)) {
                 m.set(field, original.getString(field));
             }
@@ -258,7 +282,36 @@ final class MessageFactory {
         if (keepAmount != null) {
             m.set(95, String.format("%012d%012dC%08dC%08d", keepAmount, keepAmount, 0, 0));
         }
+        if (Scheme.fromPan(original.getString(2)) == Scheme.VISA && "6011".equals(original.getString(18))) {
+            m.set(63, visaAtmReversalReason(keepAmount != null, reason));
+        }
         return m;
+    }
+
+    /**
+     * Reversal of a partially approved Visa purchase: DE 4 must be the approved
+     * amount from the 0110 (its DE 4), not the amount first requested.
+     */
+    ISOMsg reversalOfPartialApproval(ISOMsg original, ISOMsg partialResponse, Long keepAmount, String reason) throws ISOException {
+        ISOMsg m = reversal(original, keepAmount, reason);
+        m.set(4, partialResponse.getString(4));
+        return m;
+    }
+
+    /**
+     * Visa ATM reversal reason (DE 63, field 63.3 in VisaNet): 2504 for a
+     * partial dispense; for a full reversal 2501 (customer cancelled, 17),
+     * 2503 (no confirmation from the ATM, 68 response too late), else 2502 (not completed).
+     */
+    static String visaAtmReversalReason(boolean partial, String reason) {
+        if (partial) {
+            return "2504";
+        }
+        return switch (reason) {
+            case "17" -> "2501";
+            case "68" -> "2503";
+            default -> "2502";
+        };
     }
 
     /** DE 90: original MTI (4) + STAN (6) + DE 7 (10) + acquirer ID (11) + forwarding ID (11). */
@@ -293,6 +346,9 @@ final class MessageFactory {
         }
         if ("0100".equals(mti)) {
             m.set(60, "01"); // final authorization, no partial approval support
+        }
+        if (Scheme.fromPan(pan) == Scheme.VISA && processingCode.startsWith("01") && "6011".equals(mcc)) {
+            m.set(28, "D00000000"); // Visa: DE 28 on every ATM withdrawal, zeros when there is no access fee
         }
         return m;
     }
