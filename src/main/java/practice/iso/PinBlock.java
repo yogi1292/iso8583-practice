@@ -9,9 +9,11 @@ import org.jpos.iso.ISOUtil;
  * PAN field:  "0000" + the 12 rightmost PAN digits, excluding the check digit.
  * PIN block = PIN field XOR PAN field.
  *
- * Real terminals then encrypt this block under the PIN key (TPK/ZPK) and the
- * issuer's HSM decrypts and verifies it. This practice tool sends the block
- * unencrypted so you can see how it is built.
+ * Real terminals then encrypt this block under the terminal PIN key (TPK);
+ * the acquirer's HSM translates it to the zone PIN key (ZPK) and the issuer's
+ * HSM decrypts and verifies it. In this simulator MessageFactory builds the
+ * clear block (so the printed request shows how it is made), TerminalClient
+ * encrypts it under the ZPK as it sends, and AuthEngine decrypts it (see Keys).
  */
 final class PinBlock {
 

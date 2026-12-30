@@ -31,7 +31,7 @@ final class MessageFactory {
 
     private int stan;
 
-    /** 0800 network management. DE 70: 001 sign-on, 002 sign-off, 301 echo test. */
+    /** 0800 network management. DE 70: 001 sign-on, 002 sign-off, 301 echo test, 201 cutover, 184/185 key exchange. */
     ISOMsg network(String code) throws ISOException {
         ISOMsg m = base("0800");
         m.set(70, code);
@@ -80,16 +80,59 @@ final class MessageFactory {
      * network's decision. The PIN block is never forwarded in an advice.
      */
     ISOMsg standInAdvice(ISOMsg original, String authCode, String networkResponse) throws ISOException {
+        return standInAdvice(original, authCode, networkResponse, StandInReason.TIMED_OUT);
+    }
+
+    /** Why the network stood in. DE 60 carries it: RuPay uses 1001-1003, Mastercard 101-103 (DE 60 subfield 1). */
+    enum StandInReason {
+        SIGNED_OFF("1001", "101"), TIMED_OUT("1002", "102"), SMALL_TICKET("1003", null);
+
+        final String rupay;
+        final String mastercardStyle;
+
+        StandInReason(String rupay, String mastercardStyle) {
+            this.rupay = rupay;
+            this.mastercardStyle = mastercardStyle;
+        }
+    }
+
+    /**
+     * 0120 with DE 60 = the stand-in reason for the card's network. Small
+     * ticket STIP is a RuPay option; other networks get no DE 60 for it.
+     */
+    ISOMsg standInAdvice(ISOMsg original, String authCode, String networkResponse, StandInReason why) throws ISOException {
         ISOMsg m = (ISOMsg) original.clone();
         m.setMTI("0120");
         m.unset(52);
         m.set(38, authCode);
         m.set(39, networkResponse);
+        String code = Scheme.fromPan(original.getString(2)) == Scheme.RUPAY ? why.rupay : why.mastercardStyle;
+        if (code == null) {
+            m.unset(60);
+        } else {
+            m.set(60, code);
+        }
+        return m;
+    }
+
+    /**
+     * 0800 dynamic key exchange from the network: DE 70 = 184 (new ZPK) or 185
+     * (new ZAK), DE 48 = the key under the ZMK + its check value. With
+     * badCheckValue the check value is damaged, to see the issuer refuse it.
+     */
+    ISOMsg keyExchange(Keys keys, String kind, byte[] newKey, boolean badCheckValue) throws ISOException {
+        ISOMsg m = network("ZPK".equals(kind) ? "184" : "185");
+        String kcv = Keys.kcv(newKey);
+        if (badCheckValue) {
+            kcv = (kcv.charAt(0) == '0' ? "1" : "0") + kcv.substring(1);
+        }
+        m.set(48, keys.underZmk(newKey) + kcv);
         return m;
     }
 
     /** The same advice sent again as a repeat (0121), as store-and-forward does until it gets a response. */
     ISOMsg repeat(ISOMsg advice) throws ISOException {
+        // also works for a Visa repeat authorization: 0100 -> 0101
         ISOMsg m = (ISOMsg) advice.clone();
         m.setMTI(advice.getMTI().substring(0, 3) + "1");
         return m;

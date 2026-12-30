@@ -15,6 +15,7 @@ final class MessagePrinter {
             Map.entry("0100", "Authorization request"),
             Map.entry("0110", "Authorization response"),
             Map.entry("0120", "Authorization advice (stand-in)"),
+            Map.entry("0101", "Authorization request repeat"),
             Map.entry("0121", "Authorization advice repeat"),
             Map.entry("0130", "Authorization advice response"),
             Map.entry("0200", "Financial request"),

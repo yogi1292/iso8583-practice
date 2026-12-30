@@ -1,5 +1,7 @@
 # Payment life cycle: an interview answer
 
+> **Version 1.0 · 25 Dec 2026** · [change history](README.md#change-history)
+
 **Short answer to open with:**
 > "The payment life cycle is the full journey of a card transaction, from the moment the cardholder pays to the moment the merchant gets the money and the cardholder sees it on their statement. It has three main stages: **authorization, clearing and settlement**. After that, exceptions such as **reversals, refunds and chargebacks** can happen."
 

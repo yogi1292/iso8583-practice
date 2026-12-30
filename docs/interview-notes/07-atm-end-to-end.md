@@ -1,5 +1,7 @@
 # ATM transaction end to end
 
+> **Version 1.1 · 29 Dec 2026** · [change history](README.md#change-history)
+
 How an ATM cash withdrawal works from card insert to settlement and accounting, the files it produces, and the exceptions QA must test. India and NPCI NFS are the main example.
 
 **Diagrams:** [ATM block diagram](../diagrams/atm-block.png) · [ATM flow diagram](../diagrams/atm-flow.png)

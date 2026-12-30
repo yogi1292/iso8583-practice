@@ -1,5 +1,7 @@
 # Card-not-present (CNP) transactions
 
+> **Version 1.0 · 25 Dec 2026** · [change history](README.md#change-history)
+
 **Short answer to open with:**
 > "A **card-not-present** transaction is one where the merchant never physically sees or reads the card. The cardholder gives the card details online, by phone, by mail, or through a card stored on file. Because no chip, magnetic stripe or PIN is involved, the issuer can't check that the physical card is there. So CNP relies on other checks: **CVV2, AVS and 3-D Secure**. It carries **higher fraud risk**, and if it isn't authenticated, the **merchant usually bears the fraud liability**."
 

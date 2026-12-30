@@ -1,5 +1,7 @@
 # STAN vs RRN
 
+> **Version 1.0 · 25 Dec 2026** · [change history](README.md#change-history)
+
 **Short answer to open with:**
 > "Both are reference numbers in an ISO 8583 message. **STAN (DE 11)** is a 6-digit counter that the system sending the message uses to track its own messages. **RRN (DE 37)** is a 12-character reference that identifies the **whole transaction** for everyone involved, end to end. Merchants, acquirers and issuers use it for reconciliation, disputes and chargebacks."
 

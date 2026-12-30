@@ -1,5 +1,7 @@
 # Glossary: abbreviations used in these notes
 
+> **Version 1.1 · 30 Dec 2026** · [change history](README.md#change-history)
+
 Each abbreviation has its full form, a short definition, and a use case showing where you meet it in real payments work. Grouped by topic. Within each group, terms are in alphabetical order.
 
 > **About "TVK":** TVK is not a standard industry abbreviation. In ATM and switch projects it is usually a mishearing or a local name for one of the terminal keys: **TPK** (terminal PIN key), **TAK** (terminal authentication/MAC key) or **TMK** (terminal master key). Some vendors use their own names, such as "terminal verification key" for a MAC key. If you hear it in the interview, ask: "Do you mean the terminal PIN key or the MAC key?" That shows you know the key hierarchy.
@@ -35,6 +37,7 @@ Each abbreviation has its full form, a short definition, and a use case showing 
 | **KCV** | Key Check Value | First few hex digits of a key encrypting zeros; used to confirm a key without showing it | After key loading, both sides compare KCVs; a mismatch explains every PIN failing |
 | **KSN** | Key Serial Number | Sent with a DUKPT PIN block so the host can derive the same key | Sent in DE 53 or a private field on POS PIN transactions |
 | **LMK** | Local Master Key | The HSM's own master key; all other keys are stored encrypted under it | Key database entries are "under LMK" |
+| **MAB** | Message Authentication Block | The 8-byte result of the MAC calculation; part of it is sent as the MAC | RuPay: bits 1–32 are the MAC, bits 33–64 the residue |
 | **MAC** | Message Authentication Code | A checksum computed with a secret key to prove a message wasn't changed | DE 64/DE 128 on links that require message integrity |
 | **PCI DSS** | Payment Card Industry Data Security Standard | Security rules for anyone who stores, processes or transmits card data | Never log the full PAN, CVV or PIN; mask the PAN in logs and test evidence |
 | **PCI PIN** | PCI PIN Security Requirements | Rules for handling PINs and keys | Key ceremonies, dual control, split knowledge |
@@ -46,6 +49,7 @@ Each abbreviation has its full form, a short definition, and a use case showing 
 | **TPK** | Terminal PIN Key | Working key that encrypts the PIN block between the terminal and the acquirer | The EPP encrypts the PIN under the TPK; the HSM translates it to the ZPK |
 | **TR-31** | ANSI X9 TR-31 key block | Standard format for exchanging keys with their usage bound in | Modern key exchange between switch and network |
 | **TVK** | Not standard | See the note at the top | Ask which key is meant |
+| **ZAK** | Zone Authentication Key | Key shared by a bank and the network to calculate MACs | RuPay MAC in DE 48 tag 099 uses the ZAK; NPCI replaces it online with 0800 DE 70 = 185 |
 | **ZMK / ZCMK** | Zone Master Key / Zone Control Master Key | Key shared between two institutions (for example bank and NFS) to exchange working keys | Set up once in a key ceremony |
 | **ZPK** | Zone PIN Key | Working key that encrypts PIN blocks between institutions | The PIN travels acquirer → NFS → issuer under ZPKs |
 
@@ -62,13 +66,19 @@ Each abbreviation has its full form, a short definition, and a use case showing 
 | **BIN / IIN** | Bank Identification Number / Issuer Identification Number | First 6 or 8 digits of the PAN; identify the issuer and network | The switch routes by BIN: on-us or off-us |
 | **CDA / DDA / SDA** | Combined / Dynamic / Static Data Authentication | EMV offline card authentication methods | The terminal checks the card is genuine before going online |
 | **CDCVM** | Consumer Device CVM | The phone verifies the cardholder (fingerprint, face) | Contactless with a phone above the CVM limit without a PIN |
+| **CSU** | Card Status Update | 4 bytes in tag 91 telling the chip what to do: approve, reset PIN tries, add to or deduct from the offline balance | `80 C4 00 00` = approved, no balance change; the ARPC is calculated over it |
 | **CVM** | Cardholder Verification Method | How the cardholder is verified: PIN, signature, CDCVM, none | Contactless above the limit needs a CVM |
-| **CVV / CVC** | Card Verification Value (Visa) / Card Verification Code (Mastercard) | Check value in the magnetic stripe or chip data | Detects altered track data |
+| **CVN** | Cryptogram Version Number | Which cryptogram algorithm the card uses | RuPay qSPARC uses CVN 5 (triple DES); test plans run cards with different CVNs |
+| **CVR** | Card Verification Results | Card-side flags inside the IAD (9F10): offline PIN result, counters exceeded, and so on | Issuer checks it; a CVR failure is RuPay code E5 |
 | **CVV2 / CVC2** | Card Verification Value 2 / Card Verification Code 2 | 3-digit code printed on the card | E-commerce only; must not be asked for on chip transactions |
+| **CVV / CVC** | Card Verification Value (Visa) / Card Verification Code (Mastercard) | Check value in the magnetic stripe or chip data | Detects altered track data |
 | **EMV** | Europay, Mastercard, Visa | The chip card standard | DE 55 carries the chip data |
+| **IAD** | Issuer Application Data (tag 9F10) | Proprietary card data sent to the issuer: key index, CVR, counters | The issuer host validates it and uses it in the ARQC and ARPC |
+| **iCVD** | Integrated-chip Card Verification Data | The chip's CVV in the track 2 equivalent data | A wrong iCVD is declined; a standard certification case |
 | **iCVV** | Integrated Chip CVV | Different CVV in the chip's track 2 image | Stops chip data being used to make a magstripe clone |
 | **NFC** | Near Field Communication | Radio technology used for contactless cards and phones | Tap-to-pay |
 | **PAN** | Primary Account Number | The card number (DE 2) | Always masked in logs: 411111******1111 |
+| **qSPARC** | Quick Specification for Payment Application of RuPay Chip | RuPay's contact and contactless (dual interface) chip application | Type 1 = purchases; Type 2 adds offline balance (Money Add) |
 | **TC** (chip) | Transaction Certificate | Chip's approval cryptogram | Sent in clearing as proof the chip approved |
 | **TSI** | Transaction Status Information | Tag 9B: which EMV steps were performed | Debugging chip flows |
 | **TVR** | Terminal Verification Results | Tag 95: bits showing what failed in the terminal's checks | Issuer risk decisions; QA checks the bits are set correctly |
@@ -107,30 +117,47 @@ Each abbreviation has its full form, a short definition, and a use case showing 
 |---|---|---|---|
 | **CBS** | Core Banking System | The bank's account system (e.g. Finacle, Flexcube) | The issuer switch asks CBS to debit the account |
 | **CMS** | Card Management System | System that issues and manages cards, limits and status | Hot-listing a lost card (DE 39 = 41) |
+| **DCF** | Draft Capture File | Acquirer file of captured POS transactions, input to settlement and outgoing clearing | Back office loads the DCF, then builds the outgoing files |
+| **DeV / AV / IV** | Device / Acquirer / Issuer Validation | The three kinds of NPCI certification project in the NIV tool | An issuer bank runs IV cases before going live on RuPay |
 | **EFT** | Electronic Funds Transfer | Moving money electronically | "EFT switch" = the system routing card transactions |
 | **FRM** | Fraud Risk Management | Real-time fraud scoring and rules | Declines suspicious transactions with 59 or similar |
 | **GL** | General Ledger | The bank's accounting books | ATM cash GL, settlement GL, fee income GL |
+| **LMM** | Liquidity Management Module | NPCI control capping the total issuer transactions it routes for a bank | Over the cap, NPCI declines (compliance code M6) |
+| **MID** | Merchant ID | Identifies the merchant (DE 42) | Merchant settlement and MDR |
+| **NIV** | Network Integration Validation | NPCI's online test tool that plays acquirer, issuer or network for certification | Pass criteria shown per field: expected, actual, OK / NOK |
+| **PIF** | Product Information Form | The bank's form listing what it supports; drives which certification cases apply | Cases not in the PIF are greyed out in NIV |
+| **PTLF** | POS Transaction Log File (BASE24 name) | The switch's daily log of every transaction, used by settlement and recon | Back office loads the PTLF with the DCF |
 | **STIP** | Stand-In Processing | The network approves or declines for the issuer when the issuer is down | Mastercard approves within issuer limits; the issuer is liable; 0120 advices later |
 | **TID** | Terminal ID | Identifies the ATM or POS (DE 41) | Recon key: TID + RRN + STAN + date |
-| **MID** | Merchant ID | Identifies the merchant (DE 42) | Merchant settlement and MDR |
 
 ## 7. Clearing, settlement and reconciliation
 
 | Term | Full form | What it is | Use case |
 |---|---|---|---|
 | **ARD** | Acquirer Reference Data | Mastercard's 23-digit reference for a clearing record (DE 31) | Chargebacks quote the ARD |
+| **ARDEF** | Account Range Definition | Visa's BIN / account range file | Loaded daily so the back office knows card type, country and product per BIN |
 | **ARN** | Acquirer Reference Number | Visa's 23-digit reference for a clearing record | The customer's bank traces a refund by ARN |
+| **CTF** | Collection / Clearing Transaction File | Visa BASE II file; "incoming CTF" is what Visa sends a member each day | Holds TC 05–07 presentments, TC 15 chargebacks, TC 46 VSS reports, header and trailers |
 | **DSR** | Daily Settlement Report | Summary of a settlement cycle | Check the amount the bank pays or receives in each cycle |
+| **EP100A** | Edit Package report 100A | Mastercard report of clearing records rejected by its edits | Rejected records are fixed and resent; shows in the rejection report |
 | **GCMS** | Global Clearing Management System | Mastercard's clearing system | Processes IPM files |
 | **IPM** | Integrated Product Messages | Mastercard's clearing file format (ISO 8583-based, 1240/1442/1644/1740) | Incoming T112 file |
+| **JV** | Journal Voucher | One accounting entry: date, debit account, credit account, amount, narration | Settlement JVs are posted to the GL, through maker-checker |
 | **MPE** | Member Parameter Extract | Mastercard's reference table file (BIN ranges, fees) | Updating BIN tables |
 | **NTSL** | Net Settlement Report | NPCI's net position report for each settlement cycle | Accounting entries for NFS settlement |
 | **PDS** | Private Data Subelement | Mastercard's tagged subfields in DE 48 of IPM records | PDS 0148 currency exponents, PDS 0158 business activity |
 | **RDW** | Record Descriptor Word | 4-byte length prefix on each IPM record | Reading a raw T112 file |
+| **RGCS** | RuPay Global Clearing and Settlement | RuPay's clearing and settlement system and its file specification | RuPay incoming and outgoing files follow RGCS formats |
 | **SMS / DMS** | Single Message System / Dual Message System | Single: auth and clearing in one message (0200, ATM, debit). Dual: auth (0100) then a separate clearing file | ATM cash is SMS; credit card POS is DMS |
+| **T057** | Mastercard bulk file type 057 | Daily currency conversion rate file: buy, mid and sell rate per currency against USD | Loaded daily; INR per EUR = INR per USD / EUR per USD |
+| **T067 / T068** | Mastercard bulk file types 067 and 068 | MPE BIN tables: T067 daily update, T068 full replacement | The back office keeps BIN data current without ordering a full file |
+| **T112** | Mastercard bulk file type 112 | The incoming IPM clearing file | Presentments, chargebacks and fees for the issuer or acquirer |
 | **T+1 / T+5** | Transaction date plus 1 / 5 days | Time limits counted from the transaction date | RBI: failed ATM transaction refunded by T+5 |
-| **TC** (Visa clearing) | Transaction Code | Visa BASE II record type: TC05 purchase, TC06 refund, TC07 cash, TC25 reversal | Reading the BASE II file |
 | **TCR** | Transaction Component Record | One 168-character record within a Visa transaction (TCR0, TCR1, TCR5) | TCR0 holds the main fields |
+| **TC** (Visa clearing) | Transaction Code | Visa BASE II record type: TC05 purchase, TC06 refund, TC07 cash, TC25 reversal | Reading the BASE II file |
+| **TQR4** | Mastercard report TQR4 | Report of dispute (chargeback) settlement | Updates dispute cases in the back office |
+| **TTUM** | Transfer transaction upload maintenance (core banking bulk upload) | One file that posts many debits or credits at once | Merchant settlement credits are posted through a TTUM file |
+| **VCR** | Visa Claims Resolution | Visa's dispute process; TC 33 VCR records report dispute settlement | Back office reads them to update chargeback cases |
 | **VSS** | Visa Settlement Service | Visa's settlement reports | Checking the Visa net settlement amount |
 
 ## 8. Merchants, e-commerce and transaction types

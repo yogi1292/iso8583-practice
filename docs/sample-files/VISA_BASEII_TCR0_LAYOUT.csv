@@ -21,7 +21,7 @@ start,end,length,field,sample_value,notes
 137,141,5,Merchant ZIP code,10001,
 142,144,3,Merchant state / province,NY,
 145,145,1,Requested payment service,,
-146,146,1,Reserved,,
+146,146,1,Number of payment forms,,
 147,147,1,Usage code,1,1 = first presentment; 2 = second presentment
 148,149,2,Reason code,00,Used on chargebacks and representments
 150,150,1,Settlement flag,8,

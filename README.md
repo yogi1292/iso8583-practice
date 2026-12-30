@@ -1,10 +1,14 @@
 # ISO 8583 practice simulator
 
+> **Version 1.4.0 · 30 Dec 2026** · see [Version history](#version-history)
+
 A small issuer host and terminal written in Java with jPOS. You can use it to practise card authorization testing on your own laptop:
 - Sign-on, purchases, cash withdrawals and balance inquiries
 - Declines, PIN tries, duplicates, timeouts and reversals
 - International transactions and DCC (dynamic currency conversion)
 - End-of-day clearing and settlement files for Visa, Mastercard, RuPay and Amex
+- Mastercard rules (preauthorization, refunds, cash back, partial approval), ATM dispense outcomes, stand-in advices and reconciliation
+- RuPay MAC, online key exchange, encrypted PIN blocks, and other network rules from the RuPay, Mastercard and Visa specs
 
 Every message is printed field by field.
 
@@ -41,11 +45,12 @@ Both default to `localhost` port `8583`. To use another port: `run-host.cmd 9000
 mvn test
 ```
 
-This runs 47 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
+This runs 58 JUnit tests. Each test starts a fresh host on a free port, connects a terminal, signs on, and checks one scenario end to end over TCP. Reading these tests is a good way to see how ISO 8583 testing can be automated.
 - `IssuerScenariosTest`: domestic authorization, declines, PIN, duplicates, reversals, timeout
 - `InternationalAndFilesTest`: foreign currency, DCC, international on/off, and the end-of-day files
 - `MastercardRulesTest`: preauthorization, incremental and completion, final authorization, refunds, purchase with cash back, partial approval
 - `AtmAndBackOfficeTest`: balance inquiry codes 30 and 31, daily ATM limits, what the dispenser did (EJ and reversals), stand-in advices, reconciliation
+- `RuPayAndNetworkTest`: MAC test vectors and RuPay MAC checks, ZPK and ZAK exchange, fields not echoed, duplicate and late reversals, stand-in reasons, Visa 0101 repeats, the T057 rate file
 
 ## Test cards
 
@@ -67,13 +72,14 @@ The host keeps balances in memory, so restarting it resets every card. The schem
 
 ## What the host checks, in order
 
+0. **MAC (RuPay cards only):** 0100, 0120/0121, 0200 and 0220 must carry a MAC in DE 48 tag 099 that matches the host's ZAK, or **89**. Responses get a MAC too. Not used for 0800 and 04xx
 1. **Format:** DE 2, 3, 4, 7, 11 and 41 must be present, or **30**
 2. **Duplicate:** same terminal (DE 41) + STAN (DE 11) + DE 7 seen before, so **94**
 3. **Card lookup:** unknown PAN gives **14**
 4. **Status:** lost **41**, stolen **43**, blocked **62**
 5. **Expiry:** card expired, or DE 14 does not match the card, gives **54**
 6. **Processing code (DE 3):** 00 purchase, 01 cash, 09 purchase with cash back (0200 only), 20 refund (0100 only), and balance inquiry as **30** (Mastercard's code) or **31** (Visa's and most host specs) are supported, anything else gives **12**
-7. **PIN (DE 52):** wrong PIN gives **55**; the 3rd wrong try gives **75** and locks the PIN. Cash and balance inquiry need a PIN, so a missing DE 52 gives **55**
+7. **PIN (DE 52):** the PIN block arrives encrypted under the ZPK (the terminal side encrypts it, as an acquirer switch would) and the host decrypts it. Wrong PIN gives **55**; the 3rd wrong try gives **75** and locks the PIN. Cash and balance inquiry need a PIN, so a missing DE 52 gives **55**
 8. **International use:** a foreign currency (DE 49 ≠ 356) or a merchant outside India (DE 19 ≠ 356) on a card with international use turned off gives **57**
 9. **Amount and currency:**
    - Zero gives **13**; an unsupported currency gives **13**
@@ -82,17 +88,21 @@ The host keeps balances in memory, so restarting it resets every card. The schem
    - ATM cash (DE 3 = 01): the 6th withdrawal of the day gives **65**; going over INR 20,000 in a day gives **61**. A reversal gives the limit back
    - Billing amount plus issuer fees over the available balance gives **51**
 10. **Mastercard rules:** an 0100 that is neither a preauthorization nor a final authorization gives **30**; refunds, cash back, partial approval (**10**) and **87** are covered in "Mastercard rules (options 15 to 20)" below
-11. **Approve with 00:** DE 38 auth code, DE 54 balances
+11. **Approve with 00:** DE 38 auth code, DE 54 balances. Like a RuPay issuer, the host leaves DE 14, 18, 22, 25, 35, 45, 52, 55, 61 and 63 out of every response
     - A 0100 purchase **places a hold**: available drops, ledger does not (dual message)
     - A 0200 withdrawal **posts at once**: ledger and available both drop (single message)
 
-Stand-in advices (0120, and repeats as 0121) get **0130 with 00**. An advice can't be declined: if the network approved, the host posts it even when that overdraws the account, because the issuer is liable for stand-in approvals. A repeat is acknowledged but not posted twice. If the network declined (DE 39 ≠ 00), nothing is posted.
+Stand-in advices (0120, and repeats as 0121) get **0130 with 00**. An advice can't be declined: if the network approved, the host posts it even when that overdraws the account, because the issuer is liable for stand-in approvals. A repeat is acknowledged but not posted twice. If the network declined (DE 39 ≠ 00), nothing is posted. DE 60 should say why the network stood in: RuPay 1001 (issuer signed off), 1002 (timed out), 1003 (small ticket STIP); Mastercard style 101, 102, 103. A missing reason is reported as a compliance exception, but the advice is still posted.
+
+Visa repeat authorizations (**0101**) get **94** if the original was already processed, are handled as new if it never arrived, and get **12** for ATM cash (repeats are not allowed for ATM).
+
+Key exchange (0800, DE 70 = **184** new ZPK, **185** new ZAK): DE 48 = the new key under the ZMK (32 hex) + key check value (6 hex). A KCV that does not match gives **63** and the old key stays.
 
 Reversals (0400/0420) are matched to the original using DE 90:
 
 - Not found: **25**
-- Already reversed: **00**, and nothing changes (duplicate reversal)
-- Already settled at the end-of-day cutover: **12**. After settlement the money has moved, so the correction is a refund or a chargeback, not a reversal
+- Already reversed: **00**, and nothing changes (duplicate reversal). RuPay cards get **98** (duplicate reversal)
+- Already settled at the end-of-day cutover: **12**. After settlement the money has moved, so the correction is a refund or a chargeback, not a reversal. **RuPay is different:** an issuer may receive a reversal for up to 3 cutovers, so a RuPay reversal is accepted until 3 cutovers have passed
 - Full reversal: the hold is released (or, for a 0200, the money is credited back), including the issuer's fee
 - Partial reversal: DE 95 holds the amount that stays charged, in the transaction currency. The billing amount and fee are reduced in proportion
 
@@ -191,6 +201,23 @@ RRN          PAN              CLEARING                   AUTHORIZED      CLEARED
 - **MATCHED**: the money is right. **WATCH**: nothing is wrong yet, but someone must follow it up (retracted cash, an open preauthorization). **EXCEPTION**: an adjustment is needed (debited without cash, cash without a debit, a reversal that never arrived, a clearing amount that differs from the authorization, a clearing record with no approval).
 - The report also does **cash balancing** for the ATM: notes out of the cassettes, cash taken, and what should be in the retract bin.
 - Try it: edit an amount in a clearing file by hand and run R again. The recon reports an amount mismatch.
+
+### RuPay and network operations (options 22, 23, 24 and T)
+
+| Try this | Expect |
+|---|---|
+| Option 22, INR 500, MAC choice 1 | 00, and "MAC on the response: OK" |
+| Option 22, MAC choice 2 (missing) or 3 (MAC of a different amount) | **89** invalid MAC |
+| Option 23, ZPK, check value not damaged | 0810 with 00; then option 5 with the right PIN still gets 00, because both sides use the new ZPK |
+| Option 23, ZAK, damage the check value | **63**; both sides keep the old ZAK |
+| Option 4 on card 7 (RuPay), option 7, then option 7 again | 00, 0430 00, then **98** |
+| Option 4 on card 7, option 14 twice, then option 7 | 00: a late RuPay reversal, within 3 cutovers |
+| Option 4 on card 1 (Visa), option 14, then option 7 | **12**: Visa does not take reversals after settlement here |
+| Option 4, then option 24 | 0101 repeat gets **94** |
+| Option 21 with each stand-in reason | 0130 with 00; the host log names the DE 60 reason |
+| Option T, then option 11 in USD | Rates now come from `docs/sample-files/T057_PRACTICE_09012027_01.A001`: USD 83.5000 instead of 84.0000 |
+
+How the MAC is built, the key exchange and the other rules come from the specs summarised in [note 10](docs/interview-notes/10-rupay-and-switch-operations.md).
 
 ### The timeout scenario
 
@@ -319,9 +346,9 @@ Details worth noticing:
 |---|---|
 | ISO 8583:1987 ASCII layout (jPOS ISO87APackager) for every scheme | Each network has its own spec: Visa BASE I headers and fields 62/63, Mastercard DE 48 subelements and DE 61, RuPay's own field usage; Amex uses 1993-version MTIs |
 | 2-byte binary length header only | Network-specific headers |
-| Clear PIN block, no keys | ZMK/ZPK key exchange, encrypted PIN blocks, HSM |
+| Practice keys in clear in the code; PIN blocks under a ZPK; RuPay MAC with a ZAK; ZPK/ZAK exchange | Keys only inside an HSM; ZMK loaded from components; TPK to ZPK translation |
 | No EMV (DE 55) | ARQC validation, ARPC in the response |
-| Fixed practice exchange rates and fees | Daily network rates, real interchange tables |
+| Practice exchange rates and fees, or a T057 file | Daily network rates, real interchange tables |
 | Terminal fills DE 6 and DE 10 | The network converts and adds them |
 | Pipe-delimited practice files | Fixed-width or binary files in each network's format |
 | Balances in memory | Card management system and core banking |
@@ -335,13 +362,15 @@ Each one is a small, realistic change. Write a JUnit test for it first, then cha
 3. **MCC blocking:** decline gambling (MCC 7995) with 57 (transaction not permitted to cardholder).
 4. **Check the network's conversion:** in `AuthEngine`, decline with 30 when DE 6 is not equal to DE 4 × DE 10.
 5. **Stand-in limits:** give each card a stand-in limit and make the recon flag stand-in approvals above it.
-6. **Recon ageing:** make `Reconciliation` read several days of files and flag WATCH items older than their time limit (T+5 for ATM credit adjustments, 30 days for open preauthorizations) as EXCEPTION.
+6. **ARQC check:** add a DE 55 with tags 9F26, 9F02, 9F36 and 9F10 to chip purchases, verify a practice ARQC on the host, decline with E3 when it is wrong, and return tag 91.
+7. **Member-requested key change:** let the host ask for a new key (0800, DE 70 = 164 / 165) and install the one the network sends back.
+8. **Recon ageing:** make `Reconciliation` read several days of files and flag WATCH items older than their time limit (T+5 for ATM credit adjustments, 30 days for open preauthorizations) as EXCEPTION.
 
 ## Talking about it in an interview
 
 You can say something like:
 
-> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. On the ATM side it handles daily cash limits, partial dispense and dispenser faults with the right reversals, and cash the customer didn't take, which must not be auto-reversed. It accepts stand-in advices (0120 and 0121 repeats), and an end-of-day reconciliation job matches the ATM journal, the issuer log and the clearing files by RRN. I automated 47 scenarios with JUnit over TCP."
+> "To keep my ISO 8583 skills sharp, I built a small issuer host and terminal with jPOS. It handles sign-on, 0100 and 0200, reversals with DE 90 and DE 95, duplicate detection, PIN tries and the timeout-then-reversal flow. It also covers international transactions with DE 6, DE 10 and the forex markup, DCC, and an end-of-day cutover that writes clearing and settlement files for Visa, Mastercard, RuPay and Amex. Following the Mastercard Transaction Processing Rules, it also does preauthorization with incremental authorization and completion, final authorization, refund authorization, purchase with cash back with the 87 response, and partial approval with 10. On the ATM side it handles daily cash limits, partial dispense and dispenser faults with the right reversals, and cash the customer didn't take, which must not be auto-reversed. It accepts stand-in advices (0120 and 0121 repeats), and an end-of-day reconciliation job matches the ATM journal, the issuer log and the clearing files by RRN. On the network side it follows the RuPay spec: a MAC in DE 48 tag 099 with the ZAK, online ZPK and ZAK exchange checked by key check values, PIN blocks encrypted under the ZPK, 98 for duplicate reversals and late reversals for 3 cutovers. I automated 58 scenarios with JUnit over TCP."
 
 Then be ready to explain any field, response code, scenario or file in this README.
 
@@ -359,14 +388,27 @@ src/main/java/practice/iso/
   Card.java            One test card
   CardStore.java       The nine test cards
   PinBlock.java        ISO format 0 PIN block
+  Keys.java            ZMK, ZPK and ZAK; triple DES, key check values, ANSI X9.19 retail MAC
+  Mac.java             RuPay MAC in DE 48 tag 099: which messages, which fields, sign and verify
   Terminal.java        Interactive menu
   TerminalClient.java  Connection, response matching, late-response handling
-  MessageFactory.java  Builds 0800, 0100, 0120, 0200, 0220, international, DCC, refund, cash back and 0420 messages
+  MessageFactory.java  Builds 0800 (incl. key exchange), 0100, 0101, 0120, 0200, 0220, international, DCC, refund, cash back and 0420 messages
   MessagePrinter.java  Prints MTI, bitmap and every data element
-  Iso.java             Packager, channel, currencies, fees, response code names
+  Iso.java             Packager, channel, currencies (and the T057 reader), fees, response code names
 src/test/java/practice/iso/
   IssuerScenariosTest.java        15 domestic scenarios
   InternationalAndFilesTest.java  11 international, DCC and file scenarios
   MastercardRulesTest.java        12 Mastercard rules scenarios
+  RuPayAndNetworkTest.java        11 RuPay, key, MAC and network scenarios
   AtmAndBackOfficeTest.java       9 ATM, stand-in and reconciliation scenarios
 ```
+
+## Version history
+
+| Version | Date | What changed |
+|---|---|---|
+| 1.4.0 | 30 Dec 2026 | RuPay and network rules: MAC (DE 48 tag 099, 89), ZPK/ZAK exchange (184/185, KCV, 63), PIN blocks under the ZPK, no echo of sensitive fields, duplicate reversal 98, late RuPay reversals, stand-in reasons in DE 60, Visa 0101 repeats, T057 rate file. Options 22, 23, 24, T. 58 tests |
+| 1.3.0 | 29 Dec 2026 | Balance inquiry 30 and 31, ATM dispenser outcomes and EJ, daily ATM limits (61, 65), stand-in advices 0120/0121, reconciliation job. Options 21 and R. 47 tests |
+| 1.2.0 | 29 Dec 2026 | Mastercard Transaction Processing Rules: preauthorization, incremental, completion, final authorization, refunds, cash back (87), partial approval (10). Options 15 to 20. 38 tests |
+| 1.1.0 | 26 Oct 2026 | International transactions, DCC, end-of-day cutover with clearing and settlement files |
+| 1.0.0 | 25 Oct 2026 | Issuer host and terminal: sign-on, purchase, cash, balance inquiry, PIN, duplicates, reversals, timeout |

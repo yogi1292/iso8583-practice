@@ -1,5 +1,7 @@
 # Visa and Mastercard clearing files
 
+> **Version 1.1 · 30 Dec 2026** · [change history](README.md#change-history)
+
 **Short answer to open with:**
 > "After authorization, acquirers send the final transaction details to the network in batch **clearing files**. The network edits and routes them, and each issuer receives an **incoming clearing file** that it uses to post transactions, release holds and work out interchange. Visa uses **BASE II** files made of fixed-length **TC (transaction code) records**. Mastercard uses **IPM** files, which are **ISO 8583:1993 messages** inside a blocked binary file, through **GCMS**. Settlement amounts come in separate reports: **VSS** for Visa and **GCMS settlement reports** for Mastercard."
 
@@ -37,7 +39,11 @@ Sample files to go with this note are in [../sample-files](../sample-files/READM
 | 17 | Chargeback of cash | 52 | Request for a copy (retrieval) |
 | 46 | VSS settlement reports | 90 / 91 / 92 | File header / batch trailer / file trailer |
 
+> **TC 16 is not a refund.** TC 06 is the refund (credit voucher). TC 15, 16 and 17 are chargebacks ("dispute financial") of TC 05, 06 and 07. Some back-office training material gets this wrong.
+
 ### TC05 TCR0 layout (168 positions)
+Checked field by field against Visa's *BASE II Clearing Interchange Formats, TC 01 to TC 49* (effective 16 October 2021).
+
 | Pos | Len | Field |
 |---|---|---|
 | 1–2 | 2 | Transaction code (05) |
@@ -59,7 +65,8 @@ Sample files to go with this note are in [../sample-files](../sample-files/READM
 | 133–136 | 4 | MCC |
 | 137–141 | 5 | Merchant ZIP |
 | 142–144 | 3 | Merchant state |
-| 145–146 | 2 | Requested payment service, reserved |
+| 145 | 1 | Requested payment service |
+| 146 | 1 | Number of payment forms |
 | 147 | 1 | Usage code (1 = first presentment) |
 | 148–149 | 2 | Reason code |
 | 150 | 1 | Settlement flag |
@@ -82,6 +89,21 @@ An Indian Visa card buys USD 100.00 at a New York store with chip and PIN. The i
 Decoded: TC `05` · PAN `4111111111111111` · ARN `74000016299000000000014` · purchase date `1226` · destination `000000840000` (INR 8,400.00) in `356` · source `000000010000` (USD 100.00) in `840` · MCC `5411` · usage code `1` · auth code `693362` · POS entry mode `05` (chip) · processing date `6361` (day 361 of 2026).
 
 Real incoming files contain the full PAN. Never paste a real one into notes, tickets or chat.
+
+### What a real incoming CTF looks like
+One day's incoming file for one Indian acquirer, by record type (first 4 characters = TC, TC qualifier, TCR number):
+
+| Records | Count | What they are |
+|---|---|---|
+| 9046… | 1 | File header (TC 90) |
+| 1500, 1501, 1504, 1505 | 6 each | 6 chargebacks (TC 15) with TCR 1, 4 and 5 |
+| 0400–0409 | 7 each | Reclassification advices (TC 04) |
+| 3300 | 6 | TC 33 multipurpose records |
+| 4600, 4601 | 2,247, 1,785 | **VSS settlement reports** (TC 46): VSS-110, 120, 130, 140, 210, 215, 230, 900 |
+| 5600, 5601 | 25, 24 | TC 56 records (currency rates) |
+| 9100, 9200 | 14, 1 | Batch trailers (TC 91) and file trailer (TC 92) |
+
+So most of an acquirer's daily incoming file is **settlement reporting**, not transactions. The back office uses the TC 46 records to check what Visa will settle, and the TC 15 records to open chargeback cases.
 
 ## 2. Mastercard: IPM through GCMS
 
@@ -191,7 +213,11 @@ DE 71 : 00000002                         Message number in the file
 
 **Common test cases:** wrong record count in the trailer, duplicate file, missing header, amount higher than the authorization, a clearing record with no authorization, currency conversion, partial reversal, refund (TC06 / 1240 with processing code 20), and a chargeback with a reason code.
 
-## 5. Practise with the simulator
+## 5. Other daily files
+
+BIN files (Visa ARDEF, Mastercard T067/T068, RuPay 81–84), currency files (Mastercard **T057**) and dispute files (Visa TC 33 VCR, Mastercard TQR4) are covered in [note 10](10-rupay-and-switch-operations.md#10-back-office-the-interchange-clearing-module), with the T057 layout decoded.
+
+## 6. Practise with the simulator
 
 The simulator writes practice versions of these files at **option 14 (cutover)**:
 - `VISA_BASEII_CLEARING_<date>_<seq>.txt` with TC05 records

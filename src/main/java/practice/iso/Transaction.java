@@ -37,6 +37,8 @@ final class Transaction {
     boolean reversed;
     /** True once the end-of-day cutover has put this transaction into the scheme files. */
     boolean settled;
+    /** The host's cutover count when this transaction settled (RuPay allows late reversals for 3 cutovers). */
+    int settledAtCutover;
     /** True once a 0220 completion has fixed the final amount. */
     boolean completed;
 

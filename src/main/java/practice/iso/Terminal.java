@@ -82,6 +82,10 @@ public final class Terminal {
                     case "19" -> cashback();
                     case "20" -> partialApprovalPurchase();
                     case "21" -> standInAdvice();
+                    case "22" -> rupayMac();
+                    case "23" -> keyExchange();
+                    case "24" -> repeatAuthorization();
+                    case "T" -> loadRates();
                     case "R" -> reconcile();
                     case "C" -> System.out.print("\n" + CardStore.sheet(cards));
                     case "0" -> {
@@ -124,6 +128,11 @@ public final class Terminal {
         System.out.println("20  Purchase that allows a partial approval       0100  DE 60 = 11");
         System.out.println("--- Network and back office ---");
         System.out.println("21  Stand-in advice from the network, then a repeat   0120, then 0121");
+        System.out.println("--- RuPay and network operations ---");
+        System.out.println("22  RuPay purchase with a good, missing or wrong MAC  0100  DE 48 tag 099");
+        System.out.println("23  Key exchange from the network: new ZPK or ZAK      0800  DE 70 = 184 / 185, DE 48");
+        System.out.println("24  Repeat authorization of the last request (Visa)   0101");
+        System.out.println(" T  Load exchange rates from a Mastercard T057 file");
         System.out.println(" R  Reconciliation for today (run after 14 cutover)  EJ + AUTHLOG + clearing -> RECON file");
         System.out.println(" C  Show the test cards");
         System.out.println(" 0  Exit");
@@ -279,13 +288,78 @@ public final class Terminal {
                 : factory.cashWithdrawal(card.pan, card.expiry, amount, card.pin);
         String networkCode = ask("Stand-in decision in DE 39 (00 approved, 05 declined)", "00");
         String authCode = String.format("%06d", (int) (Math.random() * 1_000_000));
+        String why = ask("Why did the network stand in: 1 issuer signed off, 2 issuer timed out, 3 small ticket STIP (RuPay), 4 leave DE 60 out", "2");
         System.out.println("    The issuer was unavailable, so the network decided using the issuer's stand-in limits.");
         System.out.println("    Now the issuer is back and the network sends the advice (0120).");
-        ISOMsg advice = factory.standInAdvice(original, authCode, networkCode);
+        ISOMsg advice = factory.standInAdvice(original, authCode, networkCode, switch (why) {
+            case "1" -> MessageFactory.StandInReason.SIGNED_OFF;
+            case "3" -> MessageFactory.StandInReason.SMALL_TICKET;
+            default -> MessageFactory.StandInReason.TIMED_OUT;
+        });
+        if ("4".equals(why)) {
+            advice.unset(60);
+        }
+        System.out.println("    DE 60 (advice reason) = " + (advice.hasField(60) ? advice.getString(60) : "absent"));
         send(advice);
         if ("y".equalsIgnoreCase(ask("Send it again as a repeat (0121), as store-and-forward does when no 0130 arrives? y/n", "y"))) {
             send(factory.repeat(advice));
         }
+    }
+
+    /** Option 22: the MAC protects the amount and other key fields between the bank and NPCI. */
+    private void rupayMac() throws Exception {
+        Card card = cards.stream().filter(c -> Scheme.fromPan(c.pan) == Scheme.RUPAY && c.status == Card.Status.ACTIVE)
+                .findFirst().orElse(cards.get(0));
+        System.out.println("    Using the RuPay card " + Iso.maskPan(card.pan) + ".");
+        long amount = askAmount();
+        String how = ask("MAC: 1 correct, 2 missing, 3 wrong (as if someone changed the amount on the line)", "1");
+        ISOMsg req = factory.purchase(card.pan, card.expiry, amount, null);
+        if ("2".equals(how)) {
+            client.setMacEnabled(false);
+        } else if ("3".equals(how)) {
+            ISOMsg other = (ISOMsg) req.clone();
+            other.set(4, String.format("%012d", amount + 100_00));
+            Mac.put(req, Mac.calculate(other, client.keys().zak())); // MAC of a different amount
+        }
+        try {
+            System.out.println("    MAC data: " + Mac.data(req).replace(card.pan, Iso.maskPan(card.pan)));
+            send(req);
+        } finally {
+            client.setMacEnabled(true);
+        }
+    }
+
+    /** Option 23: the network replaces a working key online; the bank checks the KCV before using it. */
+    private void keyExchange() throws Exception {
+        String kind = "2".equals(ask("Which key: 1 ZPK (PIN key), 2 ZAK (MAC key)", "1")) ? "ZAK" : "ZPK";
+        boolean bad = "y".equalsIgnoreCase(ask("Damage the key check value? y/n", "n"));
+        ISOMsg resp = client.exchangeKey(factory, kind, bad, RESPONSE_TIMEOUT_MS);
+        if (resp != null && "00".equals(resp.getString(39))) {
+            System.out.println("    Both sides now use the new " + kind + ". Try a purchase with a PIN"
+                    + (kind.equals("ZAK") ? " on the RuPay card (option 22)" : "") + ": it still works.");
+        } else {
+            System.out.println("    The issuer refused the key, so both sides keep the old " + kind + ".");
+        }
+    }
+
+    /** Option 24: a Visa acquirer that got no response may repeat the request as 0101. */
+    private void repeatAuthorization() throws Exception {
+        if (lastRequest == null || !lastRequest.getMTI().equals("0100")) {
+            System.out.println("Send an 0100 first (option 4). Tip: INR 777.00 is answered late, so the repeat has a reason.");
+            return;
+        }
+        System.out.println("Repeating STAN " + lastRequest.getString(11) + " as 0101 with the same fields.");
+        send(factory.repeat(lastRequest));
+    }
+
+    /** Option T: Mastercard sends the T057 currency conversion rate file every day. */
+    private void loadRates() throws IOException {
+        Path file = Paths.get(ask("T057 file", "docs/sample-files/T057_PRACTICE_09012027_01.A001"));
+        for (String change : Iso.loadT057(file)) {
+            System.out.println("    " + change);
+        }
+        System.out.println("    The terminal's network side now converts with these rates (options 11 and 12).");
+        System.out.println("    The issuer bills the cardholder from DE 6 (and shows DE 10), so it follows whatever rate the network used.");
     }
 
     private void reconcile() throws IOException {

@@ -3,6 +3,7 @@ package practice.iso;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,68 @@ final class Iso {
         CURRENCIES.put(c.code(), c);
     }
 
+    /** The practice rates the simulator starts with, kept so resetRates() can put them back. */
+    private static final Map<String, Long> DEFAULT_RATES = new LinkedHashMap<>();
+
+    static {
+        CURRENCIES.values().forEach(c -> DEFAULT_RATES.put(c.code(), c.rate4()));
+    }
+
+    /**
+     * Loads exchange rates from a Mastercard T057 currency conversion rate
+     * file, in the record layout of the real file:
+     *
+     *   H + creation date and time (yyyyMMddHHmmss) + 1 more character
+     *   D + currency (3) + base currency (3) + currency decimals (1) + 2 flag characters
+     *     + buy rate (15) + mid rate (15) + sell rate (15) + 15 more characters
+     *   T + record count + more digits
+     *
+     * Each rate has 7 implied decimals and says how many units of the
+     * currency buy one unit of the base currency (USD in the files seen so
+     * far). So INR per foreign unit = INR mid rate / foreign mid rate.
+     * The flag characters and trailer totals are not used here.
+     *
+     * Only the five currencies the simulator knows are updated. Returns one
+     * line per change.
+     */
+    static synchronized List<String> loadT057(java.nio.file.Path file) throws IOException {
+        Map<String, BigDecimal> mid = new LinkedHashMap<>();
+        String base = null;
+        for (String line : java.nio.file.Files.readAllLines(file)) {
+            line = line.strip();
+            if (line.startsWith("D") && line.length() >= 40) {
+                mid.put(line.substring(1, 4), new BigDecimal(line.substring(25, 40)).movePointLeft(7));
+                base = line.substring(4, 7);
+            }
+        }
+        BigDecimal inrPerBase = mid.get(INR);
+        if (inrPerBase == null || inrPerBase.signum() == 0) {
+            throw new IOException("no INR (356) row in " + file.getFileName());
+        }
+        Currency baseCurrency = CURRENCIES.get(base);
+        String baseName = baseCurrency != null ? baseCurrency.alpha() : base;
+        List<String> changes = new ArrayList<>();
+        for (Currency c : List.copyOf(CURRENCIES.values())) {
+            BigDecimal perBase = mid.get(c.code());
+            if (perBase == null || perBase.signum() == 0) {
+                continue;
+            }
+            long rate4 = inrPerBase.divide(perBase, 4, RoundingMode.HALF_UP).movePointRight(4).longValueExact();
+            changes.add(c.alpha() + ": " + rateText(rateField(c.rate4())) + " -> " + rateText(rateField(rate4))
+                    + " INR (INR per " + baseName + " " + inrPerBase.stripTrailingZeros().toPlainString()
+                    + " / " + c.alpha() + " per " + baseName + " " + perBase.stripTrailingZeros().toPlainString() + ")");
+            add(new Currency(c.code(), c.alpha(), rate4, c.country(), c.city(), c.countryAlpha()));
+        }
+        return changes;
+    }
+
+    /** Puts the built-in practice rates back. */
+    static synchronized void resetRates() {
+        for (Currency c : List.copyOf(CURRENCIES.values())) {
+            add(new Currency(c.code(), c.alpha(), DEFAULT_RATES.get(c.code()), c.country(), c.city(), c.countryAlpha()));
+        }
+    }
+
     private static final Map<String, String> RESPONSE_CODES = Map.ofEntries(
             Map.entry("00", "Approved"),
             Map.entry("05", "Do not honour"),
@@ -71,13 +134,16 @@ final class Iso {
             Map.entry("57", "Transaction not permitted to cardholder"),
             Map.entry("61", "Exceeds amount limit"),
             Map.entry("62", "Restricted card"),
+            Map.entry("63", "Security violation"),
             Map.entry("65", "Exceeds withdrawal frequency limit"),
             Map.entry("68", "Response received too late"),
             Map.entry("75", "PIN tries exceeded"),
             Map.entry("87", "Purchase amount only, no cash back allowed"),
+            Map.entry("89", "Invalid MAC"),
             Map.entry("91", "Issuer or switch inoperative"),
             Map.entry("94", "Duplicate transmission"),
-            Map.entry("96", "System malfunction"));
+            Map.entry("96", "System malfunction"),
+            Map.entry("98", "Duplicate reversal"));
 
     private Iso() {
     }

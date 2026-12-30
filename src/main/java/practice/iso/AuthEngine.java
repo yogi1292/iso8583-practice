@@ -37,6 +37,18 @@ import org.jpos.iso.ISOMsg;
  *   - stand-in advices (0120 / 0121) are always posted: the issuer is liable for what stand-in approved.
  *
  * ATM cash also has daily limits per card: an amount (61) and a count (65).
+ *
+ * RuPay (NPCI Online Switching Interface Specification v1.20 and the MAC overview v2.2):
+ *   - RuPay messages carry a MAC in DE 48 tag 099; a missing or wrong MAC gets 89;
+ *   - the network can replace the ZPK or ZAK online (0800, DE 70 = 184 / 185);
+ *   - a duplicate reversal gets 98, and a reversal is accepted until 3 cutovers have passed;
+ *   - stand-in advices should say why in DE 60 (1001 signed off, 1002 timed out, 1003 small ticket).
+ *
+ * PIN blocks (DE 52) arrive encrypted under the ZPK, as they do from a real network.
+ * Responses leave out the fields RuPay says must not be echoed: DE 14, 18, 22, 25, 35, 45, 52, 55, 61, 63.
+ *
+ * Visa repeat authorizations (0101) are matched to the original; a repeat of a
+ * request already processed gets 94, a repeat of one never received is processed as new.
  */
 final class AuthEngine {
 
@@ -58,6 +70,12 @@ final class AuthEngine {
     private final List<SchemeFiles.LogRow> log = new ArrayList<>();
     private final Map<LocalDate, Integer> cutoversByDate = new HashMap<>();
     private final Random random = new Random();
+    /** This host's ZMK, ZPK and ZAK. */
+    private final Keys keys = Keys.practice();
+    /** Cutovers since the host started; a settled transaction remembers the one that settled it. */
+    private int cutovers;
+    /** A RuPay reversal is accepted until this many cutovers have passed since the transaction (RuPay spec 9.2.1). */
+    static final int RUPAY_REVERSAL_CUTOVERS = 3;
 
     /** Billing amount and fee of the request being handled, for the log. */
     private long currentBilled;
@@ -79,6 +97,10 @@ final class AuthEngine {
         return cards;
     }
 
+    Keys keys() {
+        return keys;
+    }
+
     Path outputDir() {
         return outputDir;
     }
@@ -92,8 +114,16 @@ final class AuthEngine {
     synchronized Outcome handle(ISOMsg req) throws ISOException {
         currentBilled = 0;
         currentFee = 0;
-        Outcome out = dispatch(req);
+        Outcome out;
+        Mac.Check mac = Mac.verify(req, keys.zak());
+        if (mac == Mac.Check.MISSING || mac == Mac.Check.INVALID) {
+            out = decline(req, "89", "invalid MAC: DE 48 tag 099 is " + (mac == Mac.Check.MISSING ? "missing" : "different from the MAC calculated with this host's ZAK")
+                    + "; NPCI would answer the acquirer with 20");
+        } else {
+            out = dispatch(req);
+        }
         if (out != null) {
+            Mac.sign(out.response(), keys.zak());
             log.add(SchemeFiles.LogRow.of(req, out, currentBilled, currentFee));
         }
         return out;
@@ -111,6 +141,8 @@ final class AuthEngine {
                 return networkManagement(req);
             case "0100":
                 return financial(req, false);
+            case "0101":
+                return repeatAuthorization(req);
             case "0200":
                 return financial(req, true);
             case "0220":
@@ -137,9 +169,57 @@ final class AuthEngine {
                 return new Outcome(respond(req, "00"), "echo test", 0);
             case "201":
                 return cutover(req);
+            case "184":
+                return keyExchange(req, "ZPK");
+            case "185":
+                return keyExchange(req, "ZAK");
             default:
                 return decline(req, "12", "unknown network management code DE 70 = " + code);
         }
+    }
+
+    /**
+     * Dynamic key exchange from the network (NPCI is the master, the bank the
+     * slave): DE 48 = new key encrypted under the ZMK (32 hex) + key check
+     * value (6 hex). The host decrypts it, checks the KCV and starts using it.
+     * A KCV that does not match means the key was damaged or the ZMKs differ:
+     * the host keeps its old key.
+     */
+    private Outcome keyExchange(ISOMsg req, String kind) throws ISOException {
+        String de48 = req.hasField(48) ? req.getString(48) : "";
+        if (de48.length() != 38) {
+            return decline(req, "30", "key exchange: DE 48 must be the key under the ZMK (32 hex) + check value (6 hex)");
+        }
+        byte[] key = keys.fromZmk(de48.substring(0, 32));
+        String kcv = Keys.kcv(key);
+        if (!kcv.equalsIgnoreCase(de48.substring(32))) {
+            return decline(req, "63", "key exchange: check value " + de48.substring(32) + " does not match the key received ("
+                    + kcv + "); the old " + kind + " stays in use");
+        }
+        keys.install(kind, key);
+        ISOMsg resp = respond(req, "00");
+        resp.unset(48);
+        return new Outcome(resp, "key exchange: new " + kind + " installed, check value " + kcv
+                + (kind.equals("ZPK") ? "; PIN blocks are now decrypted with it" : "; MACs are now calculated with it"), 0);
+    }
+
+    /**
+     * 0101 repeat authorization (Visa): the acquirer did not get a response and
+     * sends the same request again with MTI 0101. If the original was
+     * processed, the repeat is not processed twice (94); if the original never
+     * arrived, the repeat is handled as a new request. Repeats are not allowed
+     * for ATM transactions.
+     */
+    private Outcome repeatAuthorization(ISOMsg req) throws ISOException {
+        if (req.hasField(3) && req.getString(3).startsWith("01")) {
+            return decline(req, "12", "repeat (0101) is not allowed for ATM transactions: the acquirer must reverse instead");
+        }
+        if (req.hasField(41) && req.hasField(11) && req.hasField(7)
+                && seen.contains(req.getString(41) + "|" + req.getString(11) + "|" + req.getString(7))) {
+            return decline(req, "94", "repeat (0101) of a request already processed: not processed twice");
+        }
+        Outcome out = financial(req, false);
+        return new Outcome(out.response(), "repeat (0101), original never arrived, so handled as new: " + out.reason(), out.delayMs());
     }
 
     private Outcome financial(ISOMsg req, boolean posts) throws ISOException {
@@ -189,7 +269,7 @@ final class AuthEngine {
             return decline(req, "75", "PIN is locked after 3 wrong tries");
         }
         if (req.hasField(52)) {
-            String pin = PinBlock.decode(req.getBytes(52), card.pan);
+            String pin = PinBlock.decode(keys.pinBlock(req.getBytes(52), false), card.pan);
             if (!card.pin.equals(pin)) {
                 card.wrongPinTries++;
                 if (card.wrongPinTries >= 3) {
@@ -509,15 +589,16 @@ final class AuthEngine {
                 return decline(req, "30", "format error: a stand-in advice needs DE " + field);
             }
         }
+        String why = adviceReason(req);
         String key = "0120" + req.getString(11) + req.getString(7);
         if (!advices.add(key)) {
             return new Outcome(respond(req, "00"), "repeat or duplicate advice (" + req.getMTI()
-                    + "): already recorded, acknowledged again, nothing posted twice", 0);
+                    + "): already recorded, acknowledged again, nothing posted twice; " + why, 0);
         }
         String networkCode = req.getString(39);
         if (!"00".equals(networkCode)) {
             return new Outcome(respond(req, "00"), "stand-in declined this transaction with " + networkCode
-                    + ": advice acknowledged, nothing to post", 0);
+                    + ": advice acknowledged, nothing to post; " + why, 0);
         }
         Card card = cards.find(req.getString(2));
         if (card == null) {
@@ -548,7 +629,24 @@ final class AuthEngine {
         if (card.status != Card.Status.ACTIVE) {
             reason.append("; card status is ").append(card.status).append(": refer to the fraud team and review the stand-in parameters");
         }
+        reason.append("; ").append(why);
         return new Outcome(resp, reason.toString(), 0);
+    }
+
+    /** RuPay DE 60 advice reason codes; Mastercard uses 101, 102 and 103 in DE 60 subfield 1. */
+    private static final Map<String, String> ADVICE_REASONS = Map.of(
+            "1001", "issuer signed off", "1002", "issuer timed out / not responding", "1003", "small ticket STIP",
+            "101", "issuer signed out", "102", "issuer timed out", "103", "issuer unavailable");
+
+    /** Explains DE 60 of a stand-in advice. A missing or unknown reason is a compliance exception, but the advice is still posted. */
+    private static String adviceReason(ISOMsg req) {
+        String code = req.hasField(60) ? req.getString(60) : "";
+        String meaning = ADVICE_REASONS.get(code);
+        if (meaning == null) {
+            return "compliance exception: DE 60 advice reason " + (code.isEmpty() ? "is missing" : code + " is not a stand-in reason")
+                    + " (RuPay needs 1001, 1002 or 1003; Mastercard 101, 102 or 103), report it to the network";
+        }
+        return "advice reason DE 60 = " + code + " (" + meaning + ")";
     }
 
     /**
@@ -569,10 +667,21 @@ final class AuthEngine {
                     + ", STAN " + de90.substring(4, 10) + ", DE 7 " + de90.substring(10, 20) + ")");
         }
         if (txn.reversed) {
+            if (txn.scheme == Scheme.RUPAY) {
+                return decline(req, "98", "duplicate reversal: the original is already reversed, nothing changed (RuPay code 98)");
+            }
             return new Outcome(respond(req, "00"), "original is already reversed, nothing changed (duplicate reversal)", 0);
         }
+        String late = "";
         if (txn.settled) {
-            return decline(req, "12", "original was settled at the end-of-day cutover; a reversal is no longer possible, use a refund or a chargeback");
+            int since = cutovers - txn.settledAtCutover;
+            if (txn.scheme != Scheme.RUPAY || since >= RUPAY_REVERSAL_CUTOVERS) {
+                return decline(req, "12", "original was settled at the end-of-day cutover"
+                        + (txn.scheme == Scheme.RUPAY ? " and more than " + RUPAY_REVERSAL_CUTOVERS + " cutovers have passed" : "")
+                        + "; a reversal is no longer possible, use a refund or a chargeback");
+            }
+            late = "late reversal: " + (since + 1) + " cutover(s) have passed since the transaction, RuPay allows up to "
+                    + RUPAY_REVERSAL_CUTOVERS + "; the adjustment goes into the next NTSL settlement; ";
         }
         long keep = req.hasField(95) ? Long.parseLong(req.getString(95).substring(0, 12)) : 0;
         if (keep > txn.txnAmount) {
@@ -606,7 +715,7 @@ final class AuthEngine {
         txn.billed = newBilled;
         txn.fee = newFee;
         txn.reversed = keep == 0;
-        String reason = (keep == 0 ? "full reversal" : "partial reversal, " + Iso.inr(keep) + " in the transaction currency stays charged")
+        String reason = late + (keep == 0 ? "full reversal" : "partial reversal, " + Iso.inr(keep) + " in the transaction currency stays charged")
                 + "; " + (txn.posted ? "credited back" : "hold released") + " INR " + Iso.inr(release)
                 + "; available now INR " + Iso.inr(card.available());
         return new Outcome(respond(req, "00"), reason, 0);
@@ -620,6 +729,7 @@ final class AuthEngine {
      */
     private Outcome cutover(ISOMsg req) throws ISOException {
         LocalDate date = LocalDate.now();
+        cutovers++;
         int sequence = cutoversByDate.merge(date, 1, Integer::sum);
         List<Transaction> open = new ArrayList<>();
         for (Transaction t : approved.values()) {
@@ -635,6 +745,7 @@ final class AuthEngine {
         }
         for (Transaction t : open) {
             t.settled = true;
+            t.settledAtCutover = cutovers;
             if (t.refund) {
                 cards.find(t.pan).ledger += t.billed; // the refund's clearing record has arrived: post the credit
             }
@@ -653,8 +764,8 @@ final class AuthEngine {
     /** Builds the response from the request: response MTI, sensitive fields removed, DE 39 set. */
     private static ISOMsg respond(ISOMsg req, String code) throws ISOException {
         ISOMsg resp = (ISOMsg) req.clone();
-        resp.setResponseMTI();
-        resp.unset(new int[] {14, 35, 52, 55});
+        resp.setMTI(Iso.responseMti(req.getMTI()));
+        resp.unset(new int[] {14, 18, 22, 25, 35, 45, 52, 55, 61, 63});
         resp.set(39, code);
         return resp;
     }

@@ -1,5 +1,7 @@
 # Mastercard Transaction Processing Rules: key points for POS and ATM
 
+> **Version 1.1 · 29 Dec 2026** · [change history](README.md#change-history)
+
 A summary, in my own words, of the parts of Mastercard's *Transaction Processing Rules* (TPR, edition of 10 June 2025) that matter most for POS and ATM testing, with the Asia/Pacific and India rules. The manual is Mastercard proprietary, so nothing here is copied from it. Always check the current edition and your network spec before relying on a value.
 
 Section numbers (for example "TPR 2.12") point to where to look in the manual.

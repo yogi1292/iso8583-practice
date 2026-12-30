@@ -1,5 +1,7 @@
 # DE 25: POS Condition Code (ISO 8583:1987)
 
+> **Version 1.0 · 25 Dec 2026** · [change history](README.md#change-history)
+
 In the **1987 version**, DE 25 is simple: one 2-digit code with **no sub-elements**.
 
 | Attribute | Value |
